@@ -13,6 +13,8 @@ source is split by responsibility. Build commands are unchanged: `cc -Os mwe.c -
 | `mwe_decl.inc` | style defaults, custom properties / `var()`, the CSS declaration parser |
 | `mwe_dom.inc` | DOM, HTML entities, HTML tokenizer and tree builder |
 | `mwe_selectors.inc` | selector parser, `:is()/:where()` expansion, rules, `@media`/`@supports`, matching |
+| `mwe_xform.inc` | 2D matrix transforms (v0.14): groups, offscreen paint + resampling, hit mapping |
+| `mwe_anim.inc` | CSS `@keyframes` / `animation-*` / `transition-*` (v0.14): overlay on the cascaded style, host clock through `mwe_anim_tick` |
 | `mwe_cascade.inc` | user-agent stylesheet, presentational attributes, generated content, the cascade |
 | `mwe_raster.inc` | paint target, alpha blending, the vector-font rasterizer |
 | `mwe_images.inc` | `<img>` store, `data:` URIs, image sampling |
@@ -20,7 +22,7 @@ source is split by responsibility. Build commands are unchanged: `cc -Os mwe.c -
 | `mwe_layout.inc` | layout state, intrinsic sizes, block and inline layout, list markers |
 | `mwe_flex.inc` `mwe_grid.inc` `mwe_table.inc` `mwe_abspos.inc` | flexbox, grid, tables, positioned boxes |
 | `mwe_api.inc` | the public API of `mwe.h`, JavaScript glue, the command-line tool |
-| `mwe_img.h` | standalone image decoders (PNG, JPEG, GIF, BMP); `tests/img/` tests them alone |
+| `mwe_img.h` | standalone image decoders (PNG, JPEG incl. progressive, animated GIF, BMP, WebP incl. animation); `tests/img/` tests them alone |
 | `mwe_js.h` | the JavaScript engine core: lexer, parser, tree-walking interpreter, builtins, DOM bindings |
 | `mwe_js_async.h` | Promise, microtask queue, `await` (pumps tasks/timers), generators (eager), Symbol |
 | `mwe_js_proxy.h` | `Proxy` (get/set/has/deleteProperty/ownKeys) |

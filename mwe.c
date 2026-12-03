@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* MiniWebEngine v0.13
+/* MiniWebEngine v0.14
  * Zero-dependency mini HTML5 + CSS3 engine: HTML parse -> selectors/cascade (@media, var(),
  * calc()) -> block / inline / flex / grid / table layout -> anti-aliased vector-font
  * rasterizer (outlines embedded as compact data, see tools/genfont.py) -> pixels.
@@ -21,6 +21,7 @@
 #include "src/mwe_decl.inc"      /* style defaults, var(), declaration parser            */
 #include "src/mwe_dom.inc"       /* DOM, entities, HTML parser                           */
 #include "src/mwe_selectors.inc" /* selectors, rules, @media, matching                   */
+#include "src/mwe_anim.inc"       /* CSS animation (@keyframes) and transition (v0.14)     */
 #include "src/mwe_cascade.inc"   /* UA stylesheet, presentational hints, generated, cascade */
 #include "src/mwe_raster.inc"    /* paint target, blending, vector-font rasterizer       */
 #include "src/mwe_images.inc"    /* <img> store and sampling                             */
@@ -30,4 +31,5 @@
 #include "src/mwe_grid.inc"      /* grid                                                 */
 #include "src/mwe_table.inc"     /* tables                                               */
 #include "src/mwe_abspos.inc"    /* absolute / fixed positioning                         */
+#include "src/mwe_xform.inc"      /* 2D matrix transforms: groups, offscreen paint, hit mapping (v0.14) */
 #include "src/mwe_api.inc"       /* public API, JavaScript glue, CLI                     */

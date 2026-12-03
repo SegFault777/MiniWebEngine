@@ -166,6 +166,7 @@ static int mq1(S q,int*b){
   else if(seq(nm,"prefers-reduced-motion")&&seq(val,"reduce"))return 0;
   else if((seq(nm,"hover")&&seq(val,"none"))||(seq(nm,"pointer")&&(seq(val,"coarse")||seq(val,"none")))||(seq(nm,"forced-colors")&&seq(val,"active")))return 0;}
  (void)ok;return 1;}
+static void kfparse(S name,S body);   /* mwe_anim.inc */
 static void css(S t){
  int i=0,a,b,d,be,p0,q,sv[4],k,m,lvl;S qs[6],pre;
  while(i<t.n){
@@ -186,6 +187,7 @@ static void css(S t){
     for(k=0;k<m;k++){int tb[4]={sv[0],sv[1],sv[2],sv[3]};
      if(mq1(qs[k],tb)){qb[0]=tb[0];qb[1]=tb[1];qb[2]=tb[2];qb[3]=tb[3];css((S){t.p+b,d-b});break;}}
     for(k=0;k<4;k++)qb[k]=sv[k];}
+   else if(starts(pre,"@keyframes")||starts(pre,"@-webkit-keyframes")){S nm=trim((S){pre.p+(pre.p[1]=='-'?18:10),pre.n-(pre.p[1]=='-'?18:10)});kfparse(nm,(S){t.p+b,d-b});}
    else if((starts(pre,"@supports")&&!(pre.n>10&&(pre.p[10]=='n'||pre.p[10]=='N')))||starts(pre,"@layer"))css((S){t.p+b,d-b});
    continue;}
   p0=a;lvl=0;

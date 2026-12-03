@@ -4,23 +4,34 @@
  * Not a standalone translation unit: mwe.c includes the modules in dependency order (unity build). */
 /* ---- images: <img src> decoded by mwe_img.h; the host supplies bytes for non-data: URLs ---- */
 #define MAXIMG 64
-typedef struct{S src;unsigned*px;int w,h,st;}Im;   /* st: 0 pending, 1 decoded, 2 failed */
+typedef struct{S src;unsigned*px;int w,h,st;unsigned*base;int nf,cf,plays,tot,*dl;long long t0;}Im;   /* st: 0 pending, 1 decoded, 2 failed. Animation (v0.14): base = all nf frames (full canvases, px = the one shown), dl = delays in ms, plays 0 = forever */
 static Im ims[MAXIMG];static int nims;
 #define IMGPIX (1<<22)                               /* decoded pixels kept per page (16 MB), each image allocated on its own */
 static long long ipn;                                /* pixels in use */
-static void imfreeall(void){int i;for(i=0;i<nims;i++)if(ims[i].px){mem_rel(ims[i].px);ims[i].px=0;}ipn=0;}
+static void imfreeall(void){int i;for(i=0;i<nims;i++){if(ims[i].px){mem_rel(ims[i].base?ims[i].base:ims[i].px);ims[i].px=0;}ims[i].base=0;ims[i].nf=0;ims[i].dl=0;}ipn=0;}
 static int imsvg(int i,const unsigned char*d,int n);   /* mwe_svg.h: SVG files are drawn by the SVG rasterizer */
+#define MAXFRAMES 1024
 static int imset(int i,const unsigned char*d,int n){
- int w=0,h=0,f;unsigned*px;
+ int w=0,h=0,f,nf=1,got,plays=1;unsigned*px;
  if(i<0||i>=nims)return 0;
  ims[i].st=2;
  f=mi_probe(d,n,&w,&h);
  if(!f)return imsvg(i,d,n);
  if(w<=0||h<=0||(long long)w*h>IMGPIX-ipn)return 0;
- px=(unsigned*)mem_get((unsigned long)w*(unsigned long)h*4UL);
+ if(f==3){int c=mi_gif_nframes(d,n);if(c>1&&c<=MAXFRAMES&&(long long)w*h*c<=IMGPIX-ipn)nf=c;}   /* animated: all frames if they fit in the page's image budget, else the first one */
+ else if(f==5){int c=mi_webp_nframes(d,n);if(c>1&&c<=MAXFRAMES&&(long long)w*h*c<=IMGPIX-ipn)nf=c;}
+ px=(unsigned*)mem_get((unsigned long)w*(unsigned long)h*4UL*(unsigned long)nf+(nf>1?(unsigned long)nf*4UL:0UL));
  if(!px)return 0;
- if(!mi_decode(f,d,n,px,w,h)){mem_rel(px);return 0;}
- ims[i].px=px;ims[i].w=w;ims[i].h=h;ims[i].st=1;ipn+=(long long)w*h;return 1;}
+ if(nf>1){
+  int*dl=(int*)(px+(long long)w*h*nf);
+  got=f==3?mi_gif_ex(d,n,px,w,h,nf,dl,&plays):mi_webp_anim(d,n,px,w,h,nf,dl,&plays);
+  if(got<1){mem_rel(px);return 0;}
+  if(got<2){nf=1;}   /* damaged after the first frame: show it still */
+  else{int k;nf=got;ims[i].dl=dl;ims[i].tot=0;for(k=0;k<nf;k++)ims[i].tot+=dl[k];}
+ }else if(!mi_decode(f,d,n,px,w,h)){mem_rel(px);return 0;}
+ ims[i].px=px;ims[i].base=px;ims[i].w=w;ims[i].h=h;ims[i].st=1;ims[i].cf=0;ims[i].t0=-1;ims[i].plays=plays;ims[i].nf=nf>1?nf:0;
+ if(nf<=1)ims[i].dl=0;
+ ipn+=(long long)w*h*(nf>1?nf:1);return 1;}
 static int b64v(int c){return c>='A'&&c<='Z'?c-'A':c>='a'&&c<='z'?c-'a'+26:c>='0'&&c<='9'?c-'0'+52:c=='+'||c=='-'?62:c=='/'||c=='_'?63:-1;}
 static int imhx(int c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;}
 static int imdata(int i){   /* data:[mime];base64,PAYLOAD */
@@ -48,7 +59,7 @@ static int imreg(S src){
  int i,j;
  for(i=0;i<nims;i++){if(ims[i].src.n==src.n){for(j=0;j<src.n&&ims[i].src.p[j]==src.p[j];j++){}if(j==src.n)return i;}}
  if(nims>=MAXIMG)return -1;
- ims[nims].src=src;ims[nims].px=0;ims[nims].w=ims[nims].h=0;ims[nims].st=0;i=nims++;
+ ims[nims].src=src;ims[nims].px=0;ims[nims].w=ims[nims].h=0;ims[nims].st=0;ims[nims].base=0;ims[nims].nf=0;ims[nims].dl=0;i=nims++;
  if(src.n>5&&lc(src.p[0])=='d'&&lc(src.p[1])=='a'&&lc(src.p[2])=='t'&&lc(src.p[3])=='a'&&src.p[4]==':'){if(!imdata(i))ims[i].st=2;}
  return i;}
 /* ---- <picture> / srcset / sizes: choose the source for an <img> ---- */

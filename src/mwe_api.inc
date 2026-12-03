@@ -24,7 +24,7 @@ int mwe_load(char*html,int len){
  imfreeall();
  nims=0;ipn=0;xpn=0;
  if(len>=3&&(u8)html[0]==0xEF&&(u8)html[1]==0xBB&&(u8)html[2]==0xBF){html+=3;len-=3;}  /* UTF-8 byte order mark */
- focn=0;focpos=0;fanc=-1;mwe_sel_clear();ap=0;full=0;nr=0;nnot=0;rdirty=0;ttl.n=0;ttl.p=0;nss=0;nc=0;nbx=0;nclp=0;
+ focn=0;focpos=0;fanc=-1;mwe_sel_clear();ap=0;full=0;nr=0;nnot=0;rdirty=0;ttl.n=0;ttl.p=0;nss=0;nc=0;nbx=0;nclp=0;an_reset();
  for(i=0;i<4;i++)qb[i]=(i&1)?(1<<30):0;
  css((S){(char*)UA,sl(UA)});
  jready=0;jnscr=0;jlevel=0;jrec=1;
@@ -58,7 +58,7 @@ int mwe_layout(int width){
  if(width<16)width=16;
  W=VW=width;
  restyle();
- nc=0;nbx=0;nclp=0;nf=0;nab=0;scp=0;Y=0;pend=0;LH=LA=LD=0;lx=lsx=cx=0;cw=W;lend=W;lf=0;ca=0;sp=0;bulp=0;curh=0;curop=255;curcl=0;curz=curz2=curctx=0;nsk=cursk=0;tord=0;isol=0;fw=fh=-1;fva=0;fch=-1;ng=0;padp=0;tip=0;
+ nc=0;nbx=0;nclp=0;nf=0;nab=0;ntf=0;scp=0;Y=0;pend=0;LH=LA=LD=0;lx=lsx=cx=0;cw=W;lend=W;lf=0;ca=0;sp=0;bulp=0;curh=0;curop=255;curcl=0;curz=curz2=curctx=0;nsk=cursk=0;tord=0;isol=0;fw=fh=-1;fva=0;fch=-1;ng=0;padp=0;tip=0;
  walk(root);nl();
  {int ey=Y+pend;doabs();Y=ey;pend=0;}
  zsort();
@@ -70,23 +70,16 @@ int mwe_layout(int width){
  if(cv<0)cv=0xffffff;
  cv&=0xFFFFFF;
  return H;}
-void mwe_paint(unsigned*buf,int stride,int x,int y,int w,int h){
+static void paint_cmds(int gid,int x,int y,int w,int h){
  int i,j,m;Cmd*k;Bx*b;
- tgt(buf,stride,x,y,w,h);
- if(nsk){   /* position: sticky - stay `top` px below the viewport top while the containing block lasts */
-  int nat[64],bot[64],q;
-  for(q=0;q<nsk;q++){nat[q]=1<<30;bot[q]=0;}
-  for(i=0;i<nc;i++)if(cm[i].sk){q=cm[i].sk-1;if(cm[i].y0<nat[q])nat[q]=cm[i].y0;if(cm[i].y0+cm[i].h>bot[q])bot[q]=cm[i].y0+cm[i].h;}
-  for(i=0;i<nc;i++)if(cm[i].sk){
-   int d;q=cm[i].sk-1;
-   d=y+sks[q].top-nat[q];
-   if(d<0)d=0;
-   if(bot[q]+d>sks[q].maxy)d=sks[q].maxy-bot[q];
-   if(d<0)d=0;
-   cm[i].y=cm[i].y0+d;}}
- for(j=0;j<h;j++)for(i=0;i<w;i++)buf[j*stride+i]=(unsigned)cv;
  for(i=0;i<nc;i++){
-  k=&cm[i];m=k->ex+8;
+  k=&cm[i];
+  if(k->tg!=gid){   /* a transformed group: painted as a whole, once, where its first command sorts */
+   int g=k->tg;
+   while(g&&tfs[g-1].par!=gid)g=tfs[g-1].par;
+   if(!g||tfs[g-1].done)continue;
+   tfs[g-1].done=1;paint_group(g,x,y,w,h);continue;}
+  m=k->ex+8;
   if(k->k==3||k->y>=y+h+m||k->y+k->h<=y-m||k->x>=x+w+m||k->x+k->w+m<=x)continue;
   kx0=wx0;ky0=wy0;kx1=wx1;ky1=wy1;
   for(j=k->cl;j;j=clps[j-1].par){
@@ -112,21 +105,56 @@ void mwe_paint(unsigned*buf,int stride,int x,int y,int w,int h){
    case 2:b=&bxs[k->bi];b->x=k->x;b->y=k->y;b->w=k->w;b->h=k->h;pbox(b);break;
    case 4:ptri(k->x,k->y,k->w,k->u,k->c);break;
    case 5:svg_paint(k->nd,k->x,k->y,k->w,k->h);break;}}
- gop=255;}
+  gop=255;}
+void mwe_paint(unsigned*buf,int stride,int x,int y,int w,int h){
+ int i,j;
+ tgt(buf,stride,x,y,w,h);
+ if(nsk){   /* position: sticky - stay `top` px below the viewport top while the containing block lasts */
+  int nat[64],bot[64],q;
+  for(q=0;q<nsk;q++){nat[q]=1<<30;bot[q]=0;}
+  for(i=0;i<nc;i++)if(cm[i].sk){q=cm[i].sk-1;if(cm[i].y0<nat[q])nat[q]=cm[i].y0;if(cm[i].y0+cm[i].h>bot[q])bot[q]=cm[i].y0+cm[i].h;}
+  for(i=0;i<nc;i++)if(cm[i].sk){
+   int d;q=cm[i].sk-1;
+   d=y+sks[q].top-nat[q];
+   if(d<0)d=0;
+   if(bot[q]+d>sks[q].maxy)d=sks[q].maxy-bot[q];
+   if(d<0)d=0;
+   cm[i].y=cm[i].y0+d;}}
+ for(j=0;j<h;j++)for(i=0;i<w;i++)buf[j*stride+i]=(unsigned)cv;
+ {int q;for(q=0;q<ntf;q++)tfs[q].done=0;}
+ paint_cmds(0,x,y,w,h);}
+
 int mwe_click(int x,int y){
  int i;Cmd*k;
  for(i=nc-1;i>=0;i--){
   k=&cm[i];
-  if(k->k==3&&k->nd&&x>=k->x&&x<k->x+k->w&&y>=k->y&&y<k->y+k->h){k->nd->det^=1;return 1;}}
+  if(k->k==3&&k->nd&&cmd_hit(k,x,y)){k->nd->det^=1;return 1;}}
  return 0;}
 const char*mwe_link(int x,int y,int*len){
  int i;Cmd*k;
  for(i=nc-1;i>=0;i--){
   k=&cm[i];
-  if(k->hn&&x>=k->x&&x<k->x+k->w&&y>=k->y&&y<k->y+k->h){*len=k->hn;return k->hp;}}
+  if(k->hn&&cmd_hit(k,x,y)){*len=k->hn;return k->hp;}}
  return 0;}
 const char*mwe_title(int*len){*len=ttl.n;return ttl.p;}
 int mwe_image_count(void){return nims;}
+/* v0.14: animated GIF / WebP. The host passes a monotonic time; every animated image shows the frame for that time (all start at the
+ * first call after they were decoded). Returns 1 if a frame changed on a box that intersects the document rows [vy0,vy1) - the page
+ * needs repainting (mwe_paint), not a new layout. */
+int mwe_anim_tick(long long now,int vy0,int vy1){
+ int i,k,ch=0;
+ if(mwe_anim_style_tick(now))ch=2;   /* CSS animation/transition running: lay out again */
+ for(i=0;i<nims;i++){
+  Im*m=&ims[i];long long el,pos;int f,acc=0;
+  if(m->st!=1||m->nf<2||m->tot<=0)continue;
+  if(m->t0<0)m->t0=now;
+  el=now-m->t0;if(el<0)el=0;
+  if(m->plays&&el>=(long long)m->plays*m->tot)f=m->nf-1;
+  else{pos=el%m->tot;for(f=0;f<m->nf-1;f++){if(pos<acc+m->dl[f])break;acc+=m->dl[f];}}
+  if(f==m->cf)continue;
+  m->cf=f;m->px=m->base+(long long)f*m->w*m->h;
+  for(k=0;k<nbx;k++)if((bxs[k].im==i+1||bxs[k].ibi==i+1)&&bxs[k].y<vy1&&bxs[k].y+bxs[k].h>vy0){ch|=1;break;}}
+ return ch;}
 const char*mwe_image_src(int i,int*len){if(i<0||i>=nims)return 0;*len=ims[i].src.n;return ims[i].src.p;}
 int mwe_image_state(int i){return i<0||i>=nims?2:ims[i].st;}
 int mwe_image_set(int i,const unsigned char*data,int len){return imset(i,data,len);}

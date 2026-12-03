@@ -91,4 +91,103 @@ t "field: Ctrl+A, typing replaces the selection" "clipboard: NEW" $SEL $D/o.bmp 
 t "field: Shift+Home selects to the line start" "clipboard: hello field val" $SEL $D/o.bmp 460 560 --click 120 350 --press S-Home --press C-c --clip
 t "field: cut then paste" "clipboard: PASTED" $SEL $D/o.bmp 460 560 --click 60 350 --press C-a --press C-x --setclip PASTED --press C-v --press C-a --press C-c --clip
 t "field: double-click selects a word" "clipboard: hello" $SEL $D/o.bmp 460 560 --dblclick 40 350 --press C-c --clip
+# word moves (v0.14): Ctrl+Left/Right
+t "select: Ctrl+Shift+Right selects to the next word" "clipboard: Selection test" $SEL $D/o.bmp 460 560 --click 40 120 --press C-S-Right --press C-S-Right --press C-c --clip
+t "select: Ctrl+Shift+Left goes back a word" "clipboard: Selection" $SEL $D/o.bmp 460 560 --click 40 120 --press C-S-Right --press C-S-Right --press C-S-Left --press C-c --clip
+t "field: Ctrl+Shift+Right selects a word" "clipboard: hello field" $SEL $D/o.bmp 460 560 --click 30 350 --press Home --press C-S-Right --press C-S-Right --press C-c --clip
+t "field: Ctrl+Right moves by word, Shift+Home selects back" "clipboard: hello " $SEL $D/o.bmp 460 560 --click 30 350 --press Home --press C-Right --press C-Right --press C-Left --press S-Home --press C-c --clip
+# animated GIF / WebP playback (v0.14): the host tick switches frames; first frame red (300 ms), then green for a very long time
+python3 - "$D" <<'PY'
+import sys
+from PIL import Image
+d = sys.argv[1]
+fr = [Image.new('RGB', (40, 40), c) for c in ((255, 0, 0), (0, 255, 0))]
+fr[0].save(d + '/anim.gif', save_all=True, append_images=fr[1:], duration=[300, 600000], loop=0)
+fr[0].save(d + '/anim.webp', save_all=True, append_images=fr[1:], duration=[300, 600000], lossless=True, loop=0)
+for n in ('gif', 'webp'): open(d + '/anim_' + n + '.html', 'w').write('<html><body style="margin:0"><img src="anim.' + n + '"></body></html>')
+PY
+pix() { python3 -c "from PIL import Image;im=Image.open('$1').convert('RGB');print(im.getpixel((10,50)))"; }
+for kind in gif webp; do
+  "$D/mb" "file://$D/anim_$kind.html" $D/a1.bmp 100 100 --wait 60 >/dev/null 2>&1
+  "$D/mb" "file://$D/anim_$kind.html" $D/a2.bmp 100 100 --wait 900 >/dev/null 2>&1
+  p1=$(pix $D/a1.bmp); p2=$(pix $D/a2.bmp)
+  if [ "$p1" = "(255, 0, 0)" ] && [ "$p2" = "(0, 255, 0)" ]; then pass=$((pass+1)); echo "PASS  animated $kind: first frame, later the next one ($p1 -> $p2)"; else fail=$((fail+1)); echo "FAIL  animated $kind: $p1 -> $p2"; fi
+done
+# requestAnimationFrame (v0.14): callbacks get a numeric frame time, run once per frame, cancelAnimationFrame works
+cat > "$D/raf.html" <<'HTML'
+<html><body><script>
+var n=0;function f(t){n++;if(n<5&&typeof t==='number'&&t>0)requestAnimationFrame(f);else document.title='raf done '+n+' '+(typeof t);}
+requestAnimationFrame(f);var c=requestAnimationFrame(function(){document.title='cancelled ran'});cancelAnimationFrame(c);
+</script></body></html>
+HTML
+t "rAF: timestamp argument, 5 frames, cancel" "title: raf done 5 number" "file://$D/raf.html" $D/o.bmp 200 100 --wait 500
+# CSS @keyframes / animation and transition (v0.14); negative delays start them half way, so the colours are deterministic (progress ~0.5)
+cat > "$D/kf.html" <<'HTML'
+<html><head><style>body{margin:0}
+@keyframes mix{from{background-color:#ff0000}to{background-color:#0000ff}}
+@keyframes fade{from{opacity:1}to{opacity:0}}
+@keyframes slide{0%{transform:translateX(0px)}100%{transform:translateX(100px)}}
+#a{width:50px;height:50px;animation:mix 10s linear -5s both}
+#b{width:50px;height:50px;background:#000;animation:fade 10s linear -5s both}
+#c{width:20px;height:20px;background:#0a0;animation:slide 10s linear -5s both}
+#d{width:50px;height:50px;background:#f00;animation:mix 10s linear 1000s}
+#e{width:50px;height:50px;background:#f00;animation:mix 10s linear 1000s backwards}
+</style></head><body><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div></body></html>
+HTML
+cat > "$D/tr.html" <<'HTML'
+<html><head><style>body{margin:0}
+#a{width:50px;height:50px;background:#f00;transition:background-color 10s linear -5s}
+#a.on{background:#00f}
+#b{width:50px;height:50px;background:#0a0;transition:width 10s linear -5s}
+#b.on{width:150px}
+#c{width:50px;height:50px;background:#f0f}
+#c.on{background:#00f}
+</style></head><body><div id=a></div><div id=b></div><div id=c></div>
+<script>setTimeout(function(){var ids=['a','b','c'];for(var i=0;i<3;i++)document.getElementById(ids[i]).className='on';},50);</script></body></html>
+HTML
+"$D/mb" "file://$D/kf.html" $D/k.bmp 300 400 --wait 400 >/dev/null 2>&1
+"$D/mb" "file://$D/tr.html" $D/r.bmp 300 300 --wait 500 >/dev/null 2>&1
+python3 - "$D" <<'PY'
+import sys
+from PIL import Image
+d=sys.argv[1]
+def near(a,b,t=14): return all(abs(x-y)<=t for x,y in zip(a,b))
+k=Image.open(d+'/k.bmp').convert('RGB'); r=Image.open(d+'/r.bmp').convert('RGB')
+# rows: the page starts at y=44 (toolbar)
+checks=[("keyframes: colour halfway red->blue",k.getpixel((10,70)),(127,0,127)),
+        ("keyframes: opacity halfway (black on white)",k.getpixel((10,120)),(138,138,138)),
+        ("keyframes: translateX moves the box (x=70 is inside after 54px)",k.getpixel((70,150)),(0,170,0)),
+        ("keyframes: delayed animation changes nothing before it starts",k.getpixel((10,190)),(255,0,0)),
+        ("keyframes: fill-mode backwards shows the first frame during the delay",k.getpixel((10,240)),(255,0,0)),
+        ("transition: background-color starts at the old colour and runs",r.getpixel((10,70)),(127,0,127)),
+        ("transition: width grows (inside x=90, outside x=130)",(r.getpixel((90,120))[1],r.getpixel((130,120))[1]),(170,255)),
+        ("transition: without a transition rule the change is immediate",r.getpixel((10,170)),(0,0,255))]
+ok=True
+for name,got,want in checks:
+    good=near(got,want,3 if name.startswith("keyframes: delayed") or "without" in name or "width" in name else 14)
+    print(("PASS  " if good else "FAIL  ")+name, "" if good else (got,want)); ok&=good
+open(d+'/anim_ok','w').write('1' if ok else '0')
+PY
+if [ "$(cat $D/anim_ok)" = 1 ]; then pass=$((pass+8)); else fail=$((fail+1)); fi
+# 2D transforms (v0.14): clicks hit the transformed shape, not the layout box
+cat > "$D/xh.html" <<'HTML'
+<html><head><style>body{margin:0;height:200px}#r{position:absolute;left:20px;top:20px;width:80px;height:40px;background:#f00;transform:rotate(90deg)}</style></head>
+<body><div id=r>XXXXXXXX</div><script>document.getElementById('r').addEventListener('click',function(){document.title='hit'});</script></body></html>
+HTML
+t "transform: click inside the rotated shape hits" "title: hit" "file://$D/xh.html" $D/o.bmp 200 200 --click 60 54
+t "transform: click in the old layout box (outside the shape) misses" "title: file://" "file://$D/xh.html" $D/o.bmp 200 200 --click 95 84
+cat > "$D/xs.html" <<'HTML'
+<html><head><style>body{margin:0;height:200px}@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(90deg)}}
+#a{position:absolute;left:20px;top:20px;width:80px;height:40px;background:#f00;animation:spin 10s linear -5s both}</style></head><body><div id=a></div></body></html>
+HTML
+"$D/mb" "file://$D/xs.html" $D/xs.bmp 200 200 --wait 300 >/dev/null 2>&1
+python3 - "$D" <<'PY'
+import sys
+from PIL import Image
+im=Image.open(sys.argv[1]+'/xs.bmp').convert('RGB')
+# halfway = ~45deg about the centre (60,40), page starts at y=44 in the screenshot: the old box's lower left corner (22,58) is outside the turned box, (60,20) is inside
+ok = im.getpixel((60,44+20))[0]>200 and im.getpixel((23,44+58))==(255,255,255)
+open(sys.argv[1]+'/xs_ok','w').write('1' if ok else '0')
+PY
+if [ "$(cat $D/xs_ok)" = 1 ]; then pass=$((pass+1)); echo "PASS  keyframes: rotate() is animated"; else fail=$((fail+1)); echo "FAIL  keyframes: rotate() is animated"; fi
 echo "net tests: $pass passed, $fail failed"; [ $fail -eq 0 ]

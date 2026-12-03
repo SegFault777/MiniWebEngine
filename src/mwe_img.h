@@ -297,16 +297,37 @@ static int mi_bmp(const mu8 *d, int n, unsigned *out, int W, int H) {
     return 1;
 }
 
-/* ---------------------------------------------------------------- GIF (first frame) */
+/* ---------------------------------------------------------------- GIF (v0.14: animation) */
 static int mi_gif_hdr(const mu8 *d, int n, int *w, int *h) {
     if (n < 13 || d[0] != 'G' || d[1] != 'I' || d[2] != 'F' || d[3] != '8') return 0;
     *w = mi_le16(d + 6); *h = mi_le16(d + 8);
     return *w > 0 && *h > 0 && *w <= MI_MAXDIM && *h <= MI_MAXDIM;
 }
-static int mi_gif(const mu8 *d, int n, unsigned *out, int W, int H) {
-    unsigned gpal[256], lpal[256], *pal; int w, h, pos = 13, i, trans = -1;
-    if (!mi_gif_hdr(d, n, &w, &h) || w != W || h != H) return 0;
-    for (i = 0; i < w * h; i++) out[i] = 0;
+static int memcmp_mi(const mu8 *a, const char *b, int n);
+/* number of image frames (a cheap walk over the blocks, nothing is decompressed) */
+static int mi_gif_nframes(const mu8 *d, int n) {
+    int pos = 13, nf = 0, w, h, sz;
+    if (!mi_gif_hdr(d, n, &w, &h)) return 0;
+    if (d[10] & 0x80) pos += (2 << (d[10] & 7)) * 3;
+    while (pos < n) {
+        int b = d[pos++];
+        if (b == 0x3B) break;
+        if (b == 0x21) { pos++; while (pos < n && (sz = d[pos++]) != 0) pos += sz; continue; }
+        if (b != 0x2C || pos + 9 > n) break;
+        { int fl = d[pos + 8]; pos += 9; if (fl & 0x80) pos += (2 << (fl & 7)) * 3; pos++; }
+        while (pos < n && (sz = d[pos++]) != 0) pos += sz;
+        nf++;
+    }
+    return nf;
+}
+/* Decodes up to maxf frames into out (maxf canvases of W*H pixels, each frame is the whole composited canvas as it is shown).
+ * delay[f] = milliseconds (GIFs with 0/1 centiseconds get 100 ms, like browsers), *plays = number of plays (0 = forever; no loop extension = 1).
+ * Returns the number of frames decoded (0 = failure; a damaged later frame ends the animation there). */
+static int mi_gif_ex(const mu8 *d, int n, unsigned *out, int W, int H, int maxf, int *delay, int *plays) {
+    unsigned gpal[256], lpal[256], *pal, *snap = 0; int w, h, pos = 13, i, trans = -1, disp = 0, dly = 0, f = 0;
+    int px0 = 0, py0 = 0, pw0 = 0, ph0 = 0, pdisp = 0;                 /* the previous frame's rectangle and disposal */
+    if (!mi_gif_hdr(d, n, &w, &h) || w != W || h != H || maxf < 1) return 0;
+    if (plays) *plays = 1;
     for (i = 0; i < 256; i++) gpal[i] = 0xFF000000u;
     if (d[10] & 0x80) {
         int cn = 2 << (d[10] & 7);
@@ -316,51 +337,71 @@ static int mi_gif(const mu8 *d, int n, unsigned *out, int W, int H) {
     }
     while (pos < n) {
         int b = d[pos++];
-        if (b == 0x3B) return 0;
+        if (b == 0x3B) break;
         if (b == 0x21) {                               /* extension */
             int lab, sz;
-            if (pos >= n) return 0;
+            if (pos >= n) break;
             lab = d[pos++];
-            if (lab == 0xF9 && pos + 5 < n && d[pos] >= 4) { trans = (d[pos + 1] & 1) ? d[pos + 4] : -1; }
+            if (lab == 0xF9 && pos + 5 < n && d[pos] >= 4) {
+                trans = (d[pos + 1] & 1) ? d[pos + 4] : -1; disp = (d[pos + 1] >> 2) & 7; dly = (d[pos + 2] | (d[pos + 3] << 8)) * 10;
+            } else if (lab == 0xFF && pos + 16 < n && d[pos] == 11 && !memcmp_mi(d + pos + 1, "NETSCAPE2.0", 11) && d[pos + 12] == 3 && d[pos + 13] == 1 && plays) {
+                int lc = d[pos + 14] | (d[pos + 15] << 8);
+                *plays = lc == 0 ? 0 : lc + 1;
+            }
             while (pos < n && (sz = d[pos++]) != 0) pos += sz;
             continue;
         }
-        if (b != 0x2C) return 0;
+        if (b != 0x2C) break;
         {   /* image descriptor */
             int fx, fy, fw, fh, flags, minc, clear, eoi, nxt, csz, mask, prev, avail, nb, ipass = 0, row = 0, col = 0, done = 0;
             static unsigned short prefix[4096]; static mu8 suffix[4096], stk[4097];
             mu8 blk[256]; int bl = 0, bi = 0, sp, first = 0;
-            if (pos + 9 > n) return 0;
+            unsigned *cur;
+            if (f >= maxf) break;
+            cur = out + (long long)f * W * H;
+            if (pos + 9 > n) break;
             fx = mi_le16(d + pos); fy = mi_le16(d + pos + 2); fw = mi_le16(d + pos + 4); fh = mi_le16(d + pos + 6); flags = d[pos + 8]; pos += 9;
-            if (fw <= 0 || fh <= 0 || fx + fw > w || fy + fh > h) return 0;
+            if (fw <= 0 || fh <= 0 || fx + fw > w || fy + fh > h) { if (snap) MI_FREE(snap); return f; }
+            if (f == 0) { for (i = 0; i < w * h; i++) cur[i] = 0; }
+            else {                                       /* start from the previous canvas, then undo the previous frame as it asked */
+                const unsigned *pv = cur - (long long)W * H;
+                for (i = 0; i < w * h; i++) cur[i] = pv[i];
+                if (pdisp == 2) { int yy, xx; for (yy = py0; yy < py0 + ph0; yy++) for (xx = px0; xx < px0 + pw0; xx++) cur[(long long)yy * w + xx] = 0; }
+                else if (pdisp == 3 && snap) for (i = 0; i < w * h; i++) cur[i] = snap[i];
+            }
+            if (disp == 3 && maxf > 1) {                 /* this frame is to be undone later: remember the canvas before it */
+                if (!snap) snap = (unsigned *)MI_ALLOC((long long)w * h * 4);
+                if (snap) for (i = 0; i < w * h; i++) snap[i] = cur[i];
+            }
             pal = gpal;
             if (flags & 0x80) {
                 int cn = 2 << (flags & 7);
-                if (pos + cn * 3 > n) return 0;
+                if (pos + cn * 3 > n) { if (snap) MI_FREE(snap); return f; }
                 for (i = 0; i < 256; i++) lpal[i] = 0xFF000000u;
                 for (i = 0; i < cn; i++) lpal[i] = 0xFF000000u | ((unsigned)d[pos + i * 3] << 16) | ((unsigned)d[pos + i * 3 + 1] << 8) | d[pos + i * 3 + 2];
                 pos += cn * 3; pal = lpal;
             }
-            if (pos >= n) return 0;
-            minc = d[pos++]; if (minc < 2 || minc > 8) return 0;
+#define GIFBAD { if (snap) MI_FREE(snap); return f; }
+            if (pos >= n) GIFBAD
+            minc = d[pos++]; if (minc < 2 || minc > 8) GIFBAD
             clear = 1 << minc; eoi = clear + 1; nxt = clear + 2; csz = minc + 1; mask = (1 << csz) - 1; prev = -1; avail = 0; nb = 0;
             for (i = 0; i < clear; i++) { prefix[i] = 0; suffix[i] = (mu8)i; }
             while (!done) {
                 int code;
                 while (nb < csz) {
-                    if (bi >= bl) { if (pos >= n) return 0; bl = d[pos++]; bi = 0; if (!bl) { done = 1; break; } if (pos + bl > n) return 0; for (i = 0; i < bl; i++) blk[i] = d[pos + i]; pos += bl; }
+                    if (bi >= bl) { if (pos >= n) GIFBAD bl = d[pos++]; bi = 0; if (!bl) { done = 1; break; } if (pos + bl > n) GIFBAD for (i = 0; i < bl; i++) blk[i] = d[pos + i]; pos += bl; }
                     avail |= blk[bi++] << nb; nb += 8;
                 }
                 if (done) break;
                 code = avail & mask; avail >>= csz; nb -= csz;
                 if (code == clear) { nxt = clear + 2; csz = minc + 1; mask = (1 << csz) - 1; prev = -1; continue; }
                 if (code == eoi) break;
-                if (prev < 0) { first = code; if (code >= clear) return 0; prev = code; sp = 0; stk[sp++] = (mu8)code; }
+                if (prev < 0) { first = code; if (code >= clear) GIFBAD prev = code; sp = 0; stk[sp++] = (mu8)code; }
                 else {
-                    int cur = code; sp = 0;
-                    if (code >= nxt) { if (code > nxt) return 0; stk[sp++] = (mu8)first; cur = prev; }
-                    while (cur >= clear) { if (sp >= 4096) return 0; stk[sp++] = suffix[cur]; cur = prefix[cur]; }
-                    stk[sp++] = (mu8)cur; first = cur;
+                    int cu = code; sp = 0;
+                    if (code >= nxt) { if (code > nxt) GIFBAD stk[sp++] = (mu8)first; cu = prev; }
+                    while (cu >= clear) { if (sp >= 4096) GIFBAD stk[sp++] = suffix[cu]; cu = prefix[cu]; }
+                    stk[sp++] = (mu8)cu; first = cu;
                     if (nxt < 4096) { prefix[nxt] = (unsigned short)prev; suffix[nxt] = (mu8)first; nxt++; if (nxt > mask && csz < 12) { csz++; mask = (1 << csz) - 1; } }
                     prev = code;
                 }
@@ -369,7 +410,7 @@ static int mi_gif(const mu8 *d, int n, unsigned *out, int W, int H) {
                     if (row < fh) {
                         oy = row;
                         if (flags & 0x40) oy = ipass == 0 ? row * 8 : ipass == 1 ? 4 + row * 8 : ipass == 2 ? 2 + row * 4 : 1 + row * 2;
-                        if (oy < fh && idx != trans) out[(long long)(fy + oy) * w + fx + col] = pal[idx];
+                        if (oy < fh && idx != trans) cur[(long long)(fy + oy) * w + fx + col] = pal[idx];
                     }
                     if (++col >= fw) {
                         col = 0; row++;
@@ -380,11 +421,18 @@ static int mi_gif(const mu8 *d, int n, unsigned *out, int W, int H) {
                     }
                 }
             }
-            return 1;                                   /* first frame only */
+#undef GIFBAD
+            if (delay) delay[f] = dly <= 10 ? 100 : dly;
+            f++;
+            px0 = fx; py0 = fy; pw0 = fw; ph0 = fh; pdisp = disp;
+            trans = -1; disp = 0; dly = 0;               /* a graphic control extension only applies to the next frame */
+            if (!done) { int sz; while (pos < n && (sz = d[pos++]) != 0) pos += sz; }      /* an early end-of-information code: skip the rest of the sub-blocks */
         }
     }
-    return 0;
+    if (snap) MI_FREE(snap);
+    return f;
 }
+static int mi_gif(const mu8 *d, int n, unsigned *out, int W, int H) { return mi_gif_ex(d, n, out, W, H, 1, 0, 0) > 0; }
 
 /* ---------------------------------------------------------------- JPEG (baseline / extended sequential) */
 typedef struct { mu8 bits[17]; mu8 val[256]; int mincode[17], maxcode[18], valptr[17]; int ok; } MHuff;
@@ -449,7 +497,9 @@ static void mi_idct(const int *in, mu8 *out, int stride) {
         out[y * stride + x] = (mu8)(iv < 0 ? 0 : iv > 255 ? 255 : iv);
     }
 }
-typedef struct { int id, h, v, tq, td, ta, pred, pw, ph; mu8 *pl; } MJComp;
+typedef struct { int id, h, v, tq, td, ta, pred, pw, ph, bw, bh; mu8 *pl; short *co; } MJComp;   /* bw, bh: blocks of a non-interleaved scan; co: coefficients (progressive) */
+static MHuff mj_hdc[4], mj_hac[4];
+static int mj_qt[4][64];
 static int mi_jpg_hdr(const mu8 *d, int n, int *w, int *h, int *prog) {
     int i = 2;
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return 0;
@@ -471,21 +521,152 @@ static int mi_jpg_hdr(const mu8 *d, int n, int *w, int *h, int *prog) {
     }
     return 0;
 }
+static void mi_jpg_emit(MJComp *cp, int nc, int hmax, int vmax, int w, int h, int adobe, unsigned *out) {
+    int k;
+    {   /* upsample (nearest) + colour convert */
+        int x, y;
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+            int comp[3];
+            for (k = 0; k < nc; k++) {
+                if (cp[k].h == hmax && cp[k].v == vmax) comp[k] = cp[k].pl[(long long)y * cp[k].pw + x];
+                else {   /* chroma is subsampled: bilinear ("fancy") upsampling, like libjpeg */
+                    float fx = ((float)x + 0.5f) * (float)cp[k].h / (float)hmax - 0.5f, fy = ((float)y + 0.5f) * (float)cp[k].v / (float)vmax - 0.5f, wx, wy;
+                    int x0 = (int)fx, y0 = (int)fy, x1, y1, cw = (w * cp[k].h + hmax - 1) / hmax, ch = (h * cp[k].v + vmax - 1) / vmax;
+                    if (fx < 0) { x0 = 0; fx = 0; }
+                    if (fy < 0) { y0 = 0; fy = 0; }
+                    wx = fx - (float)x0; wy = fy - (float)y0; x1 = x0 + 1; y1 = y0 + 1;
+                    if (x0 >= cw) x0 = cw - 1;
+                    if (x1 >= cw) x1 = cw - 1;
+                    if (y0 >= ch) y0 = ch - 1;
+                    if (y1 >= ch) y1 = ch - 1;
+                    comp[k] = (int)((1 - wy) * ((1 - wx) * (float)cp[k].pl[(long long)y0 * cp[k].pw + x0] + wx * (float)cp[k].pl[(long long)y0 * cp[k].pw + x1]) +
+                                    wy * ((1 - wx) * (float)cp[k].pl[(long long)y1 * cp[k].pw + x0] + wx * (float)cp[k].pl[(long long)y1 * cp[k].pw + x1]) + 0.5f);
+                }
+            }
+            if (nc == 1) out[(long long)y * w + x] = 0xFF000000u | ((unsigned)comp[0] << 16) | ((unsigned)comp[0] << 8) | (unsigned)comp[0];
+            else {
+                float Y = (float)comp[0], cb = (float)comp[1] - 128.0f, cr = (float)comp[2] - 128.0f;
+                int r, g, bl;
+                if (adobe == 0) { r = comp[0]; g = comp[1]; bl = comp[2]; }     /* Adobe transform 0: plain RGB */
+                else { r = (int)(Y + 1.402f * cr + 0.5f); g = (int)(Y - 0.344136f * cb - 0.714136f * cr + 0.5f); bl = (int)(Y + 1.772f * cb + 0.5f); }
+                r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+                out[(long long)y * w + x] = 0xFF000000u | ((unsigned)r << 16) | ((unsigned)g << 8) | (unsigned)bl;
+            }
+        }
+    }
+}
+
+/* Progressive JPEG (v0.14): coefficients of all blocks are kept (short, natural order) while the scans arrive (spectral selection + successive
+ * approximation, as in libjpeg's jdphuff.c); dequantisation and the IDCT run once at the end. Memory: 3 bytes per component sample (MI_SCRATCH). */
+/* one block of one scan: 0 ok, 1 data ended (marker or end of file: keep what we have), -1 corrupt */
+static int mi_jblk(MJBits *b, MJComp *c, short *blk, int ss, int se, int ah, int al, int *eobrun) {
+    int k, rs, s, r;
+    if (ss == 0) {
+        if (!ah) {
+            int t = mi_jdec(b, &mj_hdc[c->td]);
+            if (t < 0) return b->eof ? 1 : -1;
+            if (t > 11) return -1;
+            c->pred += mi_jext(mi_jrecv(b, t), t);
+            blk[0] = (short)((long long)c->pred * (1 << al));
+        } else if (mi_jbit(b)) blk[0] = (short)(blk[0] | (1 << al));
+        return b->eof ? 1 : 0;
+    }
+    if (!ah) {                                            /* AC, first pass */
+        if (*eobrun > 0) { (*eobrun)--; return 0; }
+        for (k = ss; k <= se; k++) {
+            rs = mi_jdec(b, &mj_hac[c->ta]);
+            if (rs < 0) return b->eof ? 1 : -1;
+            s = rs & 15; r = rs >> 4;
+            if (s) { k += r; if (k > se) return -1; blk[mi_zz[k]] = (short)(mi_jext(mi_jrecv(b, s), s) * (1 << al)); }
+            else if (r == 15) k += 15;
+            else { *eobrun = (1 << r) - 1; if (r) *eobrun += mi_jrecv(b, r); break; }
+        }
+    } else {                                              /* AC, refinement pass */
+        int p1 = 1 << al, m1 = -(1 << al);
+        k = ss;
+        if (*eobrun == 0) {
+            for (; k <= se; k++) {
+                rs = mi_jdec(b, &mj_hac[c->ta]);
+                if (rs < 0) return b->eof ? 1 : -1;
+                s = rs & 15; r = rs >> 4;
+                if (s) { if (s != 1) return -1; s = mi_jbit(b) ? p1 : m1; }
+                else if (r != 15) { *eobrun = 1 << r; if (r) *eobrun += mi_jrecv(b, r); break; }
+                do {
+                    short *q = &blk[mi_zz[k]];
+                    if (*q) { if (mi_jbit(b) && !(*q & p1)) *q = (short)(*q >= 0 ? *q + p1 : *q + m1); }
+                    else if (--r < 0) break;
+                    k++;
+                } while (k <= se);
+                if (s && k <= se) blk[mi_zz[k]] = (short)s;
+            }
+        }
+        if (*eobrun > 0) {
+            for (; k <= se; k++) { short *q = &blk[mi_zz[k]]; if (*q && mi_jbit(b) && !(*q & p1)) *q = (short)(*q >= 0 ? *q + p1 : *q + m1); }
+            (*eobrun)--;
+        }
+    }
+    return b->eof ? 1 : 0;
+}
+/* a whole scan over the components sc[0..ns-1]; returns like mi_jblk */
+static int mi_jprog_scan(MJBits *b, MJComp *cp, int ns, const int *sc, int ss, int se, int ah, int al, int ri, int mcux, int mcuy) {
+    int eobrun = 0, rst = 0, m, k, r, row, col, bxn, byn;
+    long long total;
+    for (k = 0; k < ns; k++) cp[sc[k]].pred = 0;
+    if (ns == 1) { bxn = cp[sc[0]].bw; byn = cp[sc[0]].bh; } else { bxn = mcux; byn = mcuy; }
+    total = (long long)bxn * byn;
+    for (m = 0; m < total; m++) {
+        if (ri && rst == ri) {                            /* restart: realign, skip the RSTn marker */
+            int n = b->n;
+            b->cnt = 0; b->eof = 0;
+            while (b->i + 1 < n && !(b->p[b->i] == 0xFF && b->p[b->i + 1] >= 0xD0 && b->p[b->i + 1] <= 0xD7)) b->i++;
+            if (b->i + 1 >= n) return 1;
+            b->i += 2; rst = 0; eobrun = 0;
+            for (k = 0; k < ns; k++) cp[sc[k]].pred = 0;
+        }
+        if (ns == 1) {
+            MJComp *c = &cp[sc[0]];
+            r = mi_jblk(b, c, c->co + ((long long)(m / bxn) * (c->pw >> 3) + m % bxn) * 64, ss, se, ah, al, &eobrun);
+            if (r) return r;
+        } else {
+            int mx = m % mcux, my = m / mcux;
+            for (k = 0; k < ns; k++) {
+                MJComp *c = &cp[sc[k]];
+                for (row = 0; row < c->v; row++) for (col = 0; col < c->h; col++) {
+                    r = mi_jblk(b, c, c->co + ((long long)(my * c->v + row) * (c->pw >> 3) + mx * c->h + col) * 64, ss, se, ah, al, &eobrun);
+                    if (r) return r;
+                }
+            }
+        }
+        rst++;
+    }
+    return 0;
+}
+/* dequantise + IDCT every block into the component planes */
+static void mi_jprog_idct(MJComp *cp, int nc) {
+    int k, bx, by, z;
+    for (k = 0; k < nc; k++) {
+        int nbx = cp[k].pw >> 3, nby = cp[k].ph >> 3;
+        for (by = 0; by < nby; by++) for (bx = 0; bx < nbx; bx++) {
+            const short *src = cp[k].co + ((long long)by * nbx + bx) * 64;
+            int blk[64];
+            for (z = 0; z < 64; z++) blk[z] = src[z] * mj_qt[cp[k].tq][z];
+            mi_idct(blk, cp[k].pl + (long long)by * 8 * cp[k].pw + (long long)bx * 8, cp[k].pw);
+        }
+    }
+}
 static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
-    static MHuff hdc[4], hac[4];
-    static int qt[4][64];
-    MJComp cp[4]; int nc = 0, i = 2, w = 0, h = 0, prog, ri = 0, hmax = 1, vmax = 1, adobe = -1, mcux, mcuy, mx, my, c, k;
+    MJComp cp[4]; int nc = 0, i = 2, w = 0, h = 0, prog, ri = 0, hmax = 1, vmax = 1, adobe = -1, mcux = 1, mcuy = 1, mx, my, c, k, pm = 0, sof = 0, scans = 0;
     long long used = 0;
-    if (!mi_jpg_hdr(d, n, &w, &h, &prog) || w != W || h != H || prog) return 0;
-    for (k = 0; k < 4; k++) { hdc[k].ok = hac[k].ok = 0; for (c = 0; c < 64; c++) qt[k][c] = 1; }
+    if (!mi_jpg_hdr(d, n, &w, &h, &prog) || w != W || h != H || prog == 2) return 0;
+    for (k = 0; k < 4; k++) { mj_hdc[k].ok = mj_hac[k].ok = 0; for (c = 0; c < 64; c++) mj_qt[k][c] = 1; }
     for (;;) {
         int m, len;
         while (i < n && d[i] != 0xFF) i++;
         while (i < n && d[i] == 0xFF) i++;
-        if (i >= n) return 0;
+        if (i >= n) { if (pm && scans) goto prog_done; return 0; }      /* progressive: a cut-off file still shows what arrived */
         m = d[i++];
         if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) continue;
-        if (m == 0xD9) return 0;
+        if (m == 0xD9) { if (pm && scans) goto prog_done; return 0; }
         if (i + 2 > n) return 0;
         len = (d[i] << 8) | d[i + 1];
         if (len < 2 || i + len > n) return 0;
@@ -496,8 +677,8 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
                 if (tq > 3) return 0;
                 p++;
                 for (k = 0; k < 64; k++) {
-                    if (pq) { if (p + 2 > i + len) return 0; qt[tq][mi_zz[k]] = (d[p] << 8) | d[p + 1]; p += 2; }
-                    else { if (p + 1 > i + len) return 0; qt[tq][mi_zz[k]] = d[p]; p++; }
+                    if (pq) { if (p + 2 > i + len) return 0; mj_qt[tq][mi_zz[k]] = (d[p] << 8) | d[p + 1]; p += 2; }
+                    else { if (p + 1 > i + len) return 0; mj_qt[tq][mi_zz[k]] = d[p]; p++; }
                 }
             }
         } else if (m == 0xC4) {
@@ -505,7 +686,7 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
             while (p + 17 <= i + len) {
                 int tc = d[p] >> 4, th = d[p] & 15, total = 0; MHuff *hf;
                 if (th > 3 || tc > 1) return 0;
-                hf = tc ? &hac[th] : &hdc[th];
+                hf = tc ? &mj_hac[th] : &mj_hdc[th];
                 for (k = 1; k <= 16; k++) { hf->bits[k] = d[p + k]; total += d[p + k]; }
                 p += 17;
                 if (total > 256 || p + total > i + len) return 0;
@@ -514,8 +695,10 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
             }
         } else if (m == 0xDD) { if (len < 4) return 0; ri = (d[i + 2] << 8) | d[i + 3]; }
         else if (m == 0xEE && len >= 14 && d[i + 2] == 'A' && d[i + 3] == 'd' && d[i + 4] == 'o') adobe = d[i + 13];
-        else if (m == 0xC0 || m == 0xC1) {
+        else if (m == 0xC0 || m == 0xC1 || m == 0xC2) {
             int p = i + 2;
+            if (sof || len < 8) return 0;
+            sof = 1; pm = m == 0xC2;
             if (d[p] != 8) return 0;
             nc = d[p + 5]; p += 6;
             if ((nc != 1 && nc != 3) || len < 8 + nc * 3) return 0;
@@ -525,6 +708,44 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
                 if (cp[k].h > hmax) hmax = cp[k].h;
                 if (cp[k].v > vmax) vmax = cp[k].v;
             }
+            if (pm) {                                       /* progressive: coefficient buffer + planes, allocated once */
+                long long cs = 0, ps = 0;
+                mcux = (w + 8 * hmax - 1) / (8 * hmax); mcuy = (h + 8 * vmax - 1) / (8 * vmax);
+                for (k = 0; k < nc; k++) {
+                    int cw = (w * cp[k].h + hmax - 1) / hmax, ch = (h * cp[k].v + vmax - 1) / vmax;
+                    cp[k].pw = mcux * cp[k].h * 8; cp[k].ph = mcuy * cp[k].v * 8; cp[k].pred = 0;
+                    cp[k].bw = (cw + 7) / 8; cp[k].bh = (ch + 7) / 8;
+                    cs += (long long)cp[k].pw * cp[k].ph * 2; ps += (long long)cp[k].pw * cp[k].ph;
+                }
+                if (cs + ps > MI_SCRATCH) return 0;
+                mi_scr = (mu8 *)MI_ALLOC(cs + ps);
+                if (!mi_scr) return 0;
+                for (k = 0, used = 0; k < nc; k++) { long long cn = (long long)cp[k].pw * cp[k].ph; cp[k].co = (short *)(mi_scr + used * 2); cp[k].pl = mi_scr + cs + used; used += cn; }
+                for (used = 0; used < cs; used++) mi_scr[used] = 0;      /* the coefficients start at zero */
+            }
+        } else if (m == 0xDA && pm) {
+            int ns = d[i + 2], p = i + 3, sc[4], ss, se, ah, al, r;
+            MJBits b;
+            if (!nc || ns < 1 || ns > nc || len < 6 + 2 * ns) return 0;
+            for (k = 0; k < ns; k++) {
+                for (c = 0; c < nc; c++) if (cp[c].id == d[p]) break;
+                if (c == nc) return 0;
+                for (r = 0; r < k; r++) if (sc[r] == c) return 0;
+                sc[k] = c; cp[c].td = d[p + 1] >> 4; cp[c].ta = d[p + 1] & 15; p += 2;
+                if (cp[c].td > 3 || cp[c].ta > 3) return 0;
+            }
+            ss = d[p]; se = d[p + 1]; ah = d[p + 2] >> 4; al = d[p + 2] & 15;
+            if (ss > se || se > 63 || ah > 13 || al > 13 || (ss == 0 && se != 0) || (ss > 0 && ns != 1)) return 0;
+            if (ss == 0 && !ah && !mj_hdc[cp[sc[0]].td].ok) return 0;
+            if (ss == 0 && !ah) for (k = 1; k < ns; k++) if (!mj_hdc[cp[sc[k]].td].ok) return 0;
+            if (ss > 0 && !mj_hac[cp[sc[0]].ta].ok) return 0;
+            b.p = d; b.n = n; b.i = i + len; b.cnt = 0; b.eof = 0;
+            r = mi_jprog_scan(&b, cp, ns, sc, ss, se, ah, al, ri, mcux, mcuy);
+            if (r < 0) return 0;
+            scans++;
+            i = b.i;                                        /* on to the next real marker (not a stuffed FF00, not RSTn) */
+            while (i + 1 < n && !(d[i] == 0xFF && d[i + 1] != 0 && d[i + 1] != 0xFF && !(d[i + 1] >= 0xD0 && d[i + 1] <= 0xD7))) i++;
+            continue;
         } else if (m == 0xDA) {
             int ns = d[i + 2], p = i + 3; MJBits b; int rst = 0, row, col;
             if (!nc || ns != nc) return 0;                 /* single interleaved scan only */
@@ -532,7 +753,7 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
                 for (c = 0; c < nc; c++) if (cp[c].id == d[p]) break;
                 if (c == nc) return 0;
                 cp[c].td = d[p + 1] >> 4; cp[c].ta = d[p + 1] & 15; p += 2;
-                if (cp[c].td > 3 || cp[c].ta > 3 || !hdc[cp[c].td].ok || !hac[cp[c].ta].ok) return 0;
+                if (cp[c].td > 3 || cp[c].ta > 3 || !mj_hdc[cp[c].td].ok || !mj_hac[cp[c].ta].ok) return 0;
             }
             mcux = (w + 8 * hmax - 1) / (8 * hmax); mcuy = (h + 8 * vmax - 1) / (8 * vmax);
             for (k = 0; k < nc; k++) {
@@ -554,17 +775,17 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
                 for (k = 0; k < nc; k++) for (row = 0; row < cp[k].v; row++) for (col = 0; col < cp[k].h; col++) {
                     int blk[64], t, s, z, v;
                     for (z = 0; z < 64; z++) blk[z] = 0;
-                    t = mi_jdec(&b, &hdc[cp[k].td]);
+                    t = mi_jdec(&b, &mj_hdc[cp[k].td]);
                     if (t < 0 || t > 11) return 0;
                     cp[k].pred += mi_jext(mi_jrecv(&b, t), t);
-                    blk[0] = cp[k].pred * qt[cp[k].tq][0];
+                    blk[0] = cp[k].pred * mj_qt[cp[k].tq][0];
                     for (z = 1; z < 64;) {
-                        int rs = mi_jdec(&b, &hac[cp[k].ta]);
+                        int rs = mi_jdec(&b, &mj_hac[cp[k].ta]);
                         if (rs < 0) return 0;
                         s = rs & 15; v = rs >> 4;
                         if (!s) { if (v == 15) { z += 16; continue; } break; }
                         z += v; if (z > 63) return 0;
-                        blk[mi_zz[z]] = mi_jext(mi_jrecv(&b, s), s) * qt[cp[k].tq][mi_zz[z]];
+                        blk[mi_zz[z]] = mi_jext(mi_jrecv(&b, s), s) * mj_qt[cp[k].tq][mi_zz[z]];
                         z++;
                     }
                     if (b.eof && b.i >= n) return 0;
@@ -572,41 +793,15 @@ static int mi_jpg(const mu8 *d, int n, unsigned *out, int W, int H) {
                 }
                 rst++;
             }
-            {   /* upsample (nearest) + colour convert */
-                int x, y;
-                for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
-                    int comp[3];
-                    for (k = 0; k < nc; k++) {
-                        if (cp[k].h == hmax && cp[k].v == vmax) comp[k] = cp[k].pl[(long long)y * cp[k].pw + x];
-                        else {   /* chroma is subsampled: bilinear ("fancy") upsampling, like libjpeg */
-                            float fx = ((float)x + 0.5f) * (float)cp[k].h / (float)hmax - 0.5f, fy = ((float)y + 0.5f) * (float)cp[k].v / (float)vmax - 0.5f, wx, wy;
-                            int x0 = (int)fx, y0 = (int)fy, x1, y1, cw = (w * cp[k].h + hmax - 1) / hmax, ch = (h * cp[k].v + vmax - 1) / vmax;
-                            if (fx < 0) { x0 = 0; fx = 0; }
-                            if (fy < 0) { y0 = 0; fy = 0; }
-                            wx = fx - (float)x0; wy = fy - (float)y0; x1 = x0 + 1; y1 = y0 + 1;
-                            if (x0 >= cw) x0 = cw - 1;
-                            if (x1 >= cw) x1 = cw - 1;
-                            if (y0 >= ch) y0 = ch - 1;
-                            if (y1 >= ch) y1 = ch - 1;
-                            comp[k] = (int)((1 - wy) * ((1 - wx) * (float)cp[k].pl[(long long)y0 * cp[k].pw + x0] + wx * (float)cp[k].pl[(long long)y0 * cp[k].pw + x1]) +
-                                            wy * ((1 - wx) * (float)cp[k].pl[(long long)y1 * cp[k].pw + x0] + wx * (float)cp[k].pl[(long long)y1 * cp[k].pw + x1]) + 0.5f);
-                        }
-                    }
-                    if (nc == 1) out[(long long)y * w + x] = 0xFF000000u | ((unsigned)comp[0] << 16) | ((unsigned)comp[0] << 8) | (unsigned)comp[0];
-                    else {
-                        float Y = (float)comp[0], cb = (float)comp[1] - 128.0f, cr = (float)comp[2] - 128.0f;
-                        int r, g, bl;
-                        if (adobe == 0) { r = comp[0]; g = comp[1]; bl = comp[2]; }     /* Adobe transform 0: plain RGB */
-                        else { r = (int)(Y + 1.402f * cr + 0.5f); g = (int)(Y - 0.344136f * cb - 0.714136f * cr + 0.5f); bl = (int)(Y + 1.772f * cb + 0.5f); }
-                        r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
-                        out[(long long)y * w + x] = 0xFF000000u | ((unsigned)r << 16) | ((unsigned)g << 8) | (unsigned)bl;
-                    }
-                }
-            }
+            mi_jpg_emit(cp, nc, hmax, vmax, w, h, adobe, out);
             return 1;
         }
         i += len;
     }
+prog_done:
+    mi_jprog_idct(cp, nc);
+    mi_jpg_emit(cp, nc, hmax, vmax, w, h, adobe, out);
+    return 1;
 }
 
 /* ---------------------------------------------------------------- front end */
@@ -844,16 +1039,18 @@ static unsigned mw_pred(int mode, unsigned L, unsigned T, unsigned TR, unsigned 
 }
 static unsigned mw_addpx(unsigned a, unsigned b) { return (((a & 0xff00ff00u) + (b & 0xff00ff00u)) & 0xff00ff00u) | (((a & 0x00ff00ffu) + (b & 0x00ff00ffu)) & 0x00ff00ffu); }
 /* VP8L image stream: 5-byte header already checked; decodes W*H into out (0xAARRGGBB) */
-static int mw_vp8l(const mu8 *d, int n, unsigned *out, int W, int H, int *hasalpha) {
+static int mw_vp8l_x(const mu8 *d, int n, unsigned *out, int W, int H, int *hasalpha, int hdr) {
     MWb b;
     int type[4], tbits[4], twd[4], tpk[4], nt = 0, xs = W, t, ok = 0, x, y, wbits = 0, ctsz = 0;
     unsigned *tdata[4] = {0, 0, 0, 0}, *ctab = 0, *packed = 0, used = 0;
     b.d = d; b.n = n; b.pos = 0; b.bits = 0; b.eos = 0; b.v = 0;
-    if (n < 5 || d[0] != 0x2f) return 0;
-    b.pos = 1;
-    if ((int)mw_get(&b, 14) + 1 != W || (int)mw_get(&b, 14) + 1 != H) return 0;
-    *hasalpha = (int)mw_get(&b, 1);
-    if (mw_get(&b, 3) != 0) return 0;
+    if (hdr) {
+        if (n < 5 || d[0] != 0x2f) return 0;
+        b.pos = 1;
+        if ((int)mw_get(&b, 14) + 1 != W || (int)mw_get(&b, 14) + 1 != H) return 0;
+        *hasalpha = (int)mw_get(&b, 1);
+        if (mw_get(&b, 3) != 0) return 0;
+    } else { b.pos = 0; *hasalpha = 1; }
     while (mw_get(&b, 1)) {
         int tt = (int)mw_get(&b, 2);
         if (nt >= 4 || (used >> tt & 1)) goto done;
@@ -921,6 +1118,8 @@ done:
     MI_FREE(ctab); MI_FREE(packed);
     return ok;
 }
+static int mw_vp8l(const mu8 *d, int n, unsigned *out, int W, int H, int *hasalpha) { return mw_vp8l_x(d, n, out, W, H, hasalpha, 1); }
+#include "mwe_vp8.h"
 /* RIFF container: finds the main image. kind: 1 lossless VP8L, 2 lossy VP8. Fills the chunk position and canvas size; alpha chunk for lossy. */
 typedef struct { int kind, w, h, off, len, aoff, alen, fx, fy, canvas_w, canvas_h, hasalpha; } MWi;
 static int mw_scan(const mu8 *d, int n, MWi *wi) {
@@ -963,7 +1162,7 @@ static int mw_scan(const mu8 *d, int n, MWi *wi) {
     (void)vp8x;
     return 0;
 }
-static int mi_webp_ok(const MWi *wi) { return wi->kind == 1; }   /* lossy (VP8) is added by the next section */
+static int mi_webp_ok(const MWi *wi) { return wi->kind == 1 || wi->kind == 2; }   /* 1 lossless (VP8L), 2 lossy (VP8) */
 static int mi_webp_dims(const mu8 *d, int n, int *w, int *h) {
     MWi wi;
     if (!mw_scan(d, n, &wi) || !mi_webp_ok(&wi)) return 0;
@@ -974,7 +1173,7 @@ static int mi_webp(const mu8 *d, int n, unsigned *out, int W, int H);
 static int mi_probe(const mu8 *d, int n, int *w, int *h) {
     int dummy, dd, ct, il, prog;
     if (n >= 8 && d[0] == 137 && d[1] == 'P') return mi_png_hdr(d, n, w, h, &dd, &ct, &il) ? 1 : 0;
-    if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8) { if (!mi_jpg_hdr(d, n, w, h, &prog) || prog) return 0; return 2; }
+    if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8) { if (!mi_jpg_hdr(d, n, w, h, &prog) || prog == 2) return 0; return 2; }
     if (n >= 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') return mi_gif_hdr(d, n, w, h) ? 3 : 0;
     if (n >= 2 && d[0] == 'B' && d[1] == 'M') return mi_bmp_hdr(d, n, w, h) ? 4 : 0;
     if (n >= 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F') return mi_webp_dims(d, n, w, h) ? 5 : 0;
@@ -1005,7 +1204,111 @@ static int mi_webp(const mu8 *d, int n, unsigned *out, int W, int H) {
             return ok;
         }
     }
-    return 0;
+    /* lossy VP8 (+ optional ALPH chunk) */
+    {
+        const mu8 *al = wi.aoff ? d + wi.aoff : 0;
+        int alen = wi.aoff ? wi.alen : 0;
+        if (wi.w == W && wi.h == H && !wi.fx && !wi.fy) return mv_decode(d + wi.off, wi.len, out, W, H, al, alen);
+        {
+            unsigned *tmp = (unsigned *)MI_ALLOC((long long)wi.w * wi.h * 4);
+            if (!tmp) return 0;
+            ok = mv_decode(d + wi.off, wi.len, tmp, wi.w, wi.h, al, alen);
+            if (ok) {
+                for (k = 0; k < W * H; k++) out[k] = 0;
+                for (y = 0; y < wi.h; y++) for (x = 0; x < wi.w; x++) { int ox = x + wi.fx, oy = y + wi.fy; if (ox < W && oy < H) out[oy * W + ox] = tmp[y * wi.w + x]; }
+            }
+            MI_FREE(tmp);
+            return ok;
+        }
+    }
+}
+/* ---- animated WebP (v0.14): ANMF frames composited like libwebp's WebPAnimDecoder (transparent background, keyframe rule, non-premultiplied blend) ---- */
+typedef struct { int kind, off, len, aoff, alen, fx, fy, w, h, dur, blend, dispose, alpha; } MWf;
+/* walks the chunks: counts ANMF frames (fills fr[] for the first maxf when fr is given); *plays from ANIM (0 = forever) */
+static int mw_frames(const mu8 *d, int n, MWf *fr, int maxf, int *plays) {
+    int p = 12, cnt = 0;
+    if (n < 20 || memcmp_mi(d, "RIFF", 4) || memcmp_mi(d + 8, "WEBP", 4)) return 0;
+    if (plays) *plays = 0;
+    while (p + 8 <= n) {
+        int sz = mi_le32(d + p + 4), body = p + 8;
+        if (sz < 0 || body > n) return cnt;
+        if (body + sz > n) sz = n - body;
+        if (!memcmp_mi(d + p, "ANIM", 4) && sz >= 6) { if (plays) *plays = d[body + 4] | (d[body + 5] << 8); }
+        else if (!memcmp_mi(d + p, "ANMF", 4) && sz >= 24) {
+            MWf f; int q = body + 16, qe = body + sz, found = 0;
+            f.fx = 2 * ((int)d[body] | (int)d[body + 1] << 8 | (int)d[body + 2] << 16);
+            f.fy = 2 * ((int)d[body + 3] | (int)d[body + 4] << 8 | (int)d[body + 5] << 16);
+            f.w = ((int)d[body + 6] | (int)d[body + 7] << 8 | (int)d[body + 8] << 16) + 1;
+            f.h = ((int)d[body + 9] | (int)d[body + 10] << 8 | (int)d[body + 11] << 16) + 1;
+            f.dur = (int)d[body + 12] | (int)d[body + 13] << 8 | (int)d[body + 14] << 16;
+            f.dispose = d[body + 15] & 1; f.blend = (d[body + 15] >> 1) & 1;     /* blend 1 = do not blend */
+            f.aoff = f.alen = 0; f.alpha = 0; f.kind = 0; f.off = f.len = 0;
+            while (q + 8 <= qe && !found) {
+                int s2 = mi_le32(d + q + 4), b2 = q + 8;
+                if (s2 < 0 || b2 + s2 > qe) break;
+                if (!memcmp_mi(d + q, "ALPH", 4)) { f.aoff = b2; f.alen = s2; f.alpha = 1; }
+                else if (!memcmp_mi(d + q, "VP8L", 4) && s2 >= 5 && d[b2] == 0x2f) { f.kind = 1; f.off = b2; f.len = s2; f.alpha = (d[b2 + 4] >> 4) & 1; found = 1; }
+                else if (!memcmp_mi(d + q, "VP8 ", 4) && s2 >= 10) { f.kind = 2; f.off = b2; f.len = s2; found = 1; }
+                q = b2 + s2 + (s2 & 1);
+            }
+            if (!found) return cnt;
+            if (fr && cnt < maxf) fr[cnt] = f;
+            cnt++;
+        }
+        p = body + sz + (sz & 1);
+    }
+    return cnt;
+}
+static int mi_webp_nframes(const mu8 *d, int n) { return mw_frames(d, n, 0, 0, 0); }
+static unsigned mw_blend(unsigned src, unsigned dst) {   /* libwebp BlendPixelNonPremult */
+    unsigned sa = src >> 24, da, dfa, ba, scale, r, g, b;
+    if (sa == 0) return dst;
+    da = dst >> 24; dfa = (da * (256 - sa)) >> 8; ba = sa + dfa; scale = (1u << 24) / ba;
+    r = (((src >> 16 & 255) * sa + (dst >> 16 & 255) * dfa) * scale) >> 24;
+    g = (((src >> 8 & 255) * sa + (dst >> 8 & 255) * dfa) * scale) >> 24;
+    b = (((src & 255) * sa + (dst & 255) * dfa) * scale) >> 24;
+    return ba << 24 | (r & 255) << 16 | (g & 255) << 8 | (b & 255);
+}
+static int mi_webp_anim(const mu8 *d, int n, unsigned *out, int W, int H, int maxf, int *delay, int *plays) {
+    MWi wi; MWf *fr; int nf, f, k, x, y, prevkey = 0, ok = 0;
+    if (!mw_scan(d, n, &wi) || wi.canvas_w != W || wi.canvas_h != H) return 0;
+    nf = mw_frames(d, n, 0, 0, 0);
+    if (nf < 1) return 0;
+    if (nf > maxf) nf = maxf;
+    fr = (MWf *)MI_ALLOC((long long)nf * sizeof(MWf));
+    if (!fr) return 0;
+    mw_frames(d, n, fr, nf, plays);
+    for (f = 0; f < nf; f++) {
+        MWf *c = &fr[f], *pv = f ? &fr[f - 1] : 0;
+        unsigned *cur = out + (long long)f * W * H, *tmp;
+        int key, ha = 1, good;
+        if (c->fx + c->w > W || c->fy + c->h > H || c->w < 1 || c->h < 1) break;
+        tmp = (unsigned *)MI_ALLOC((long long)c->w * c->h * 4);
+        if (!tmp) break;
+        if (c->kind == 1) { int iw = (d[c->off + 1] | (d[c->off + 2] & 0x3f) << 8) + 1, ih = ((d[c->off + 2] >> 6) | d[c->off + 3] << 2 | (d[c->off + 4] & 0xf) << 10) + 1; good = iw == c->w && ih == c->h && mw_vp8l(d + c->off, c->len, tmp, c->w, c->h, &ha); if (good && !ha) { for (k = 0; k < c->w * c->h; k++) tmp[k] |= 0xff000000u; } }
+        else { int iw = (d[c->off + 6] | d[c->off + 7] << 8) & 0x3fff, ih = (d[c->off + 8] | d[c->off + 9] << 8) & 0x3fff; good = iw == c->w && ih == c->h && mv_decode(d + c->off, c->len, tmp, c->w, c->h, c->aoff ? d + c->aoff : 0, c->aoff ? c->alen : 0); }
+        if (!good) { MI_FREE(tmp); break; }
+        if (c->kind == 1) c->alpha = ha;
+        /* libwebp IsKeyFrame */
+        if (f == 0) key = 1;
+        else if ((!c->alpha || c->blend) && c->w == W && c->h == H) key = 1;
+        else key = pv->dispose && ((pv->w == W && pv->h == H) || prevkey);
+        if (key) for (k = 0; k < W * H; k++) cur[k] = 0;
+        else {
+            const unsigned *pc = cur - (long long)W * H;
+            for (k = 0; k < W * H; k++) cur[k] = pc[k];
+            if (pv->dispose) for (y = pv->fy; y < pv->fy + pv->h; y++) for (x = pv->fx; x < pv->fx + pv->w; x++) cur[(long long)y * W + x] = 0;
+        }
+        for (y = 0; y < c->h; y++) for (x = 0; x < c->w; x++) {
+            unsigned sp = tmp[(long long)y * c->w + x], *dp = &cur[(long long)(c->fy + y) * W + c->fx + x];
+            *dp = (!key && !c->blend && (sp >> 24) != 255) ? mw_blend(sp, *dp) : sp;
+        }
+        MI_FREE(tmp);
+        if (delay) delay[f] = c->dur <= 10 ? 100 : c->dur;
+        prevkey = key; ok = f + 1;
+    }
+    MI_FREE(fr);
+    return ok;
 }
 static int mi_decode(int fmt, const mu8 *d, int n, unsigned *out, int w, int h) {
     int r = 0;

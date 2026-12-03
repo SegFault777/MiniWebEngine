@@ -38,6 +38,9 @@ typedef struct{
  Len tx,ty,m[4],p[4],w,h,mnw,mxw,mnh,mxh,top,rt,bot,lf,rad[4],fb,gx,gy,gt[12];
  int gtk[12],bw[4],bc[4],bst[4],gcol[6],gpos[6],gpx[6];
  S cont;
+ S anm;int adur,adel,aiter,adir,afill;float aez[4];   /* animation (v0.14): name, ms, ms, iterations*1000 (-1 = infinite), direction, fill-mode (1 backwards, 2 forwards), timing function */
+ float tm[6];int tmf,tpcx,tpcy,toset;Len tox,toy;   /* 2D transform (v0.14): matrix a b c d e f (tmf = a non-translate function is present), percent translate, transform-origin */
+ int trn,trm[2],trd[2],trl[2];float trz[2][4];            /* transition (v0.14): entries, property masks, ms, delay ms, timing function */
 }St;
 typedef struct N N;
 static N*focn;static int focpos,fanc=-1;   /* fanc: selection anchor in the focused field (-1 none) */   /* focused form control and caret (byte offset into its value) */

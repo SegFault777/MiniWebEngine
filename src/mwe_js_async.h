@@ -12,10 +12,30 @@
 #ifndef MWE_JS_ASYNC_H
 #define MWE_JS_ASYNC_H
 
-#if defined(__x86_64__) && !defined(_WIN32) && !defined(MWE_NO_COROUTINES)
-#define JCO_ASM 1
+/* JCO_ARCH: 1 = x86-64 System V (Linux, BSD, macOS/Intel), 2 = AArch64 AAPCS64 (Linux, BSD, macOS/Apple silicon; v0.14),
+ * 3 = x86-64 Windows (mingw / clang, GNU inline asm; v0.14). Anything else: no coroutines (v0.12 fallback). -DMWE_NO_COROUTINES forces the fallback,
+ * -DMWE_REQUIRE_COROUTINES makes the build fail where they are unavailable (used by the tests, so they cannot pass through the fallback). */
+#if defined(MWE_NO_COROUTINES)
+#define JCO_ARCH 0
+#elif defined(__x86_64__) && defined(MWE_JCO_WIN64_ON_LINUX) && !defined(_WIN32)
+#define JCO_ARCH 3                 /* test build: the Windows switch (ms_abi, xmm6-15, rdi/rsi) on Linux, without the TEB fields */
+#define JCO_MSABI __attribute__((ms_abi))
+#elif defined(__x86_64__) && !defined(_WIN32)
+#define JCO_ARCH 1
+#elif defined(__aarch64__) && !defined(_WIN32) && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__))
+#define JCO_ARCH 2
+#elif defined(__x86_64__) && defined(_WIN32) && defined(__GNUC__) && defined(MWE_COROUTINES_WIN64)
+#define JCO_ARCH 3                 /* opt-in: written but never run on Windows (no Windows machine in the test setup); see README */
+#define JCO_WIN_TEB 1
 #else
-#define JCO_ASM 0
+#define JCO_ARCH 0
+#endif
+#ifndef JCO_MSABI
+#define JCO_MSABI
+#endif
+#define JCO_ASM (JCO_ARCH != 0)
+#if defined(MWE_REQUIRE_COROUTINES) && !JCO_ASM
+#error "coroutines are not available on this target"
 #endif
 #define JPF 32                 /* JOb.fl: promise */
 #define JGF 64                 /* JOb.fl: generator object */
@@ -299,13 +319,15 @@ JNAT(jw_queueMicrotask) { if (!jiscallable(JARG(0))) return jthrowerr(jErrT, "qu
  * falls back to the v0.12 behaviour (await pumps the event loop; generators run eagerly). The GC scans every coroutine stack. */
 
 #if JCO_ASM
-void mwe_jco_swap(void **save, void *to);
+JCO_MSABI void mwe_jco_swap(void **save, void *to);
 void mwe_jco_boot(void);
 #if defined(__APPLE__)
 #define JCO_SYM(n) "_" n
 #else
 #define JCO_SYM(n) n
 #endif
+#if JCO_ARCH == 1
+/* x86-64 System V: rdi = where to save the old stack pointer, rsi = the new one. Callee-saved: rbx rbp r12-r15. */
 __asm__(".text\n"
         ".globl " JCO_SYM("mwe_jco_swap") "\n" JCO_SYM("mwe_jco_swap") ":\n"
         "\tpushq %rbp\n\tpushq %rbx\n\tpushq %r12\n\tpushq %r13\n\tpushq %r14\n\tpushq %r15\n"
@@ -313,7 +335,47 @@ __asm__(".text\n"
         "\tpopq %r15\n\tpopq %r14\n\tpopq %r13\n\tpopq %r12\n\tpopq %rbx\n\tpopq %rbp\n\tret\n"
         ".globl " JCO_SYM("mwe_jco_boot") "\n" JCO_SYM("mwe_jco_boot") ":\n"
         "\tsubq $8, %rsp\n\tmovq %r12, %rdi\n\tcall " JCO_SYM("mwe_jco_main") "\n\tud2\n");
-void mwe_jco_main(JCo *c);
+#elif JCO_ARCH == 2
+/* AArch64 AAPCS64: x0 = where to save the old sp, x1 = the new sp. Callee-saved: x19-x28, x29 (fp), x30 (lr), d8-d15. 176-byte frame. */
+__asm__(".text\n.p2align 2\n"
+        ".globl " JCO_SYM("mwe_jco_swap") "\n" JCO_SYM("mwe_jco_swap") ":\n"
+        "\tsub sp, sp, #176\n"
+        "\tstp x19, x20, [sp, #0]\n\tstp x21, x22, [sp, #16]\n\tstp x23, x24, [sp, #32]\n\tstp x25, x26, [sp, #48]\n\tstp x27, x28, [sp, #64]\n\tstp x29, x30, [sp, #80]\n"
+        "\tstp d8, d9, [sp, #96]\n\tstp d10, d11, [sp, #112]\n\tstp d12, d13, [sp, #128]\n\tstp d14, d15, [sp, #144]\n"
+        "\tmov x2, sp\n\tstr x2, [x0]\n\tmov sp, x1\n"
+        "\tldp x19, x20, [sp, #0]\n\tldp x21, x22, [sp, #16]\n\tldp x23, x24, [sp, #32]\n\tldp x25, x26, [sp, #48]\n\tldp x27, x28, [sp, #64]\n\tldp x29, x30, [sp, #80]\n"
+        "\tldp d8, d9, [sp, #96]\n\tldp d10, d11, [sp, #112]\n\tldp d12, d13, [sp, #128]\n\tldp d14, d15, [sp, #144]\n"
+        "\tadd sp, sp, #176\n\tret\n"
+        ".p2align 2\n"
+        ".globl " JCO_SYM("mwe_jco_boot") "\n" JCO_SYM("mwe_jco_boot") ":\n"
+        "\tmov x0, x19\n\tbl " JCO_SYM("mwe_jco_main") "\n\tbrk #0\n");
+#else
+#ifdef JCO_WIN_TEB
+#define JCO_TEB_PUSH "\tpushq %gs:0x08\n\tpushq %gs:0x10\n\tpushq %gs:0x1478\n"
+#define JCO_TEB_POP "\tpopq %gs:0x1478\n\tpopq %gs:0x10\n\tpopq %gs:0x08\n"
+#else
+#define JCO_TEB_PUSH ""
+#define JCO_TEB_POP ""
+#endif
+/* x86-64 Windows: rcx = where to save the old rsp, rdx = the new one. Callee-saved: rbx rbp rdi rsi r12-r15, xmm6-xmm15; the three TEB stack
+ * fields (StackBase gs:8, StackLimit gs:16, DeallocationStack gs:0x1478) travel with the stack, as fibers do. Frame: 24 + 160 + 64 bytes. */
+__asm__(".text\n"
+        ".globl mwe_jco_swap\nmwe_jco_swap:\n"
+        "\tpushq %rbp\n\tpushq %rbx\n\tpushq %rdi\n\tpushq %rsi\n\tpushq %r12\n\tpushq %r13\n\tpushq %r14\n\tpushq %r15\n"
+        "\tsubq $160, %rsp\n"
+        "\tmovups %xmm6, 0(%rsp)\n\tmovups %xmm7, 16(%rsp)\n\tmovups %xmm8, 32(%rsp)\n\tmovups %xmm9, 48(%rsp)\n\tmovups %xmm10, 64(%rsp)\n"
+        "\tmovups %xmm11, 80(%rsp)\n\tmovups %xmm12, 96(%rsp)\n\tmovups %xmm13, 112(%rsp)\n\tmovups %xmm14, 128(%rsp)\n\tmovups %xmm15, 144(%rsp)\n"
+        JCO_TEB_PUSH
+        "\tmovq %rsp, (%rcx)\n\tmovq %rdx, %rsp\n"
+        JCO_TEB_POP
+        "\tmovups 0(%rsp), %xmm6\n\tmovups 16(%rsp), %xmm7\n\tmovups 32(%rsp), %xmm8\n\tmovups 48(%rsp), %xmm9\n\tmovups 64(%rsp), %xmm10\n"
+        "\tmovups 80(%rsp), %xmm11\n\tmovups 96(%rsp), %xmm12\n\tmovups 112(%rsp), %xmm13\n\tmovups 128(%rsp), %xmm14\n\tmovups 144(%rsp), %xmm15\n"
+        "\taddq $160, %rsp\n"
+        "\tpopq %r15\n\tpopq %r14\n\tpopq %r13\n\tpopq %r12\n\tpopq %rsi\n\tpopq %rdi\n\tpopq %rbx\n\tpopq %rbp\n\tret\n"
+        ".globl mwe_jco_boot\nmwe_jco_boot:\n"
+        "\tandq $-16, %rsp\n\tsubq $32, %rsp\n\tmovq %r12, %rcx\n\tcall mwe_jco_main\n\tud2\n");
+#endif
+JCO_MSABI void mwe_jco_main(JCo *c);
 #endif
 
 static void jco_release(JCo *c) {
@@ -339,12 +401,35 @@ static int jco_spawn(int kind, JOb *fo, JV thisv, JV *args, int argc, JOb *obj) 
     for (k = 0; k < argc; k++) jarrpush(box, args[k]);
     c->st = JCO_NEW; c->kind = kind; c->mode = 0; c->din = 0; c->wait = 0; c->box = box; c->obj = obj; c->res = 0;
     c->val = c->out = jundef(); c->lo = c->stk; c->hi = c->stk + JCO_STACK;
-    sp = (void **)(((unsigned long)c->hi) & ~15UL);
+    sp = (void **)(((unsigned long long)c->hi) & ~15ULL);   /* not unsigned long: it is 32 bits on Windows */
+#if JCO_ARCH == 1
     *--sp = 0;                                         /* fake return address of the boot code */
     *--sp = (void *)mwe_jco_boot;                      /* where the first switch "returns" to */
     *--sp = 0; *--sp = 0;                              /* rbp, rbx */
     *--sp = (void *)c;                                 /* r12: the coroutine, passed on to mwe_jco_main */
     *--sp = 0; *--sp = 0; *--sp = 0;                   /* r13 r14 r15 */
+#elif JCO_ARCH == 2
+    sp -= 22;                                          /* the 176-byte frame mwe_jco_swap restores: x19..x28, x29, x30, d8..d15 */
+    for (k = 0; k < 22; k++) sp[k] = 0;
+    sp[0] = (void *)c;                                 /* x19: the coroutine, passed on to mwe_jco_main */
+    sp[11] = (void *)mwe_jco_boot;                     /* x30: where the first switch "returns" to */
+#else
+    sp -= 4;                                           /* keeps boot's alignment fix-up inside the stack */
+    *--sp = (void *)mwe_jco_boot;                      /* return address of the first switch */
+    *--sp = 0;                                         /* rbp */
+    *--sp = 0;                                         /* rbx */
+    *--sp = 0;                                         /* rdi */
+    *--sp = 0;                                         /* rsi */
+    *--sp = (void *)c;                                 /* r12: the coroutine */
+    *--sp = 0; *--sp = 0; *--sp = 0;                   /* r13 r14 r15 */
+    sp -= 20;                                          /* xmm6-xmm15, zeroed below */
+    for (k = 0; k < 20; k++) sp[k] = 0;
+#ifdef JCO_WIN_TEB
+    *--sp = (void *)c->hi;                             /* StackBase */
+    *--sp = (void *)c->lo;                             /* StackLimit */
+    *--sp = (void *)c->lo;                             /* DeallocationStack */
+#endif
+#endif
     c->sp = (void *)sp;
     return i;
 #else
@@ -380,7 +465,7 @@ static void jco_suspend(JCo *c) {
 static void jag_settle(JCo *c);
 static void jag_after_fwd(JOb *g, JCo *c);
 #if JCO_ASM
-__attribute__((used, noinline)) void mwe_jco_main(JCo *c) {
+__attribute__((used, noinline)) JCO_MSABI void mwe_jco_main(JCo *c) {
     JV r, fo, th;
     JOb *b = c->box;
     fo = b->it[0]; th = b->it[1];

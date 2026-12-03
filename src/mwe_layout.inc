@@ -3,7 +3,7 @@
  * layout state, measuring, block and inline layout, list markers.
  * Not a standalone translation unit: mwe.c includes the modules in dependency order (unity build). */
 /* ---- layout state and paint list ---- */
-typedef struct{int k,x,y,w,h,a,c,bg,fs,tf,u,n,hn,vs,ls,op,cl,bi,grp,ex,tsx,tsy,tsc,tov,z,sk,y0,ord;char*t,*hp;N*nd,*on;}Cmd;
+typedef struct{int k,x,y,w,h,a,c,bg,fs,tf,u,n,hn,vs,ls,op,cl,bi,grp,ex,tsx,tsy,tsc,tov,z,sk,y0,ord,tg;char*t,*hp;N*nd,*on;}Cmd;
 static Cmd*cm,dm;static int*zo,*zt;static char*zdone;   /* paint-order sort buffers */
 static int nc,W,H,cv=0xffffff;
 static int Y,pend,lx,lsx,cx,cw,LH,LA,LD,lf,ca,sp,lend,padp,tip;
@@ -17,9 +17,10 @@ typedef struct{int x,y,w,h,side;}Fl;static Fl flst[64];static int nf;
 typedef struct{int x0,y0,x1,y1,par;}Clp;static Clp clps[512];static int nclp;
 typedef struct{N*n,*cb;int sx,sy,z1,z2,ctx;}Ab;static Ab abq[64];static int nab;
 static N*curn;
+static void tf_add(St*s,int c0,int x0,int top,int tw,int th);   /* mwe_xform.inc */
 static Cmd*cadd(int k,int x,int y,int w,int h,int c){
  Cmd*p=nc<MC?&cm[nc++]:&dm;
- p->k=k;p->x=x;p->y=y;p->w=w;p->h=h;p->a=0;p->c=c;p->bg=-1;p->fs=16;p->tf=p->u=p->n=p->hn=p->vs=p->ls=p->bi=p->grp=p->ex=0;
+ p->k=k;p->x=x;p->y=y;p->w=w;p->h=h;p->a=0;p->c=c;p->bg=-1;p->fs=16;p->tf=p->u=p->n=p->hn=p->vs=p->ls=p->bi=p->grp=p->ex=p->tg=0;
  p->ord=k==1?++tord:0;p->sk=cursk;p->z=curz*8192+curz2;p->op=curop;p->cl=curcl;p->t=p->hp=0;p->nd=0;p->on=curn;return p;}
 static int rc(int c,St*s){return c==-3?s->col:c;}
 static void fbounds(int y,int h,int*l,int*r){
@@ -307,7 +308,7 @@ static void walk(N*n){
     abq[nab].n=c;abq[nab].cb=cb;abq[nab].sx=cx;abq[nab].sy=Y+(LH?0:pend);abq[nab].z1=curz;abq[nab].z2=curz2;abq[nab].ctx=curctx;nab++;}
    continue;}
   old=curh;if(c->href.n&&seq(c->tag,"a"))curh=&c->href;
-  op0=curop;if(s->op<255)curop=curop*s->op/255;
+  op0=curop;if(s->op<255&&!s->fl&&s->disp==D_INLINE)curop=curop*s->op/255;   /* blocks, floats and inline-blocks apply their own opacity in blk() */
   if(seq(c->tag,"br")){lbrk(s);}
   else if(s->fl)place_float(c);
   else if(s->disp==D_IB)ibox(c);
@@ -472,5 +473,6 @@ static void blk_(N*n,int ax,int aw){
  if(s->tx.px||s->tx.pc||s->ty.px||s->ty.pc){   /* transform: translate */
   int tdx=rl((Len){s->tx.px,s->tx.pc,0},tw),tdy=rl((Len){s->ty.px,s->ty.pc,0},Y-top);
   if(tdx||tdy){for(i=c0;i<nc;i++){cm[i].x+=tdx;cm[i].y+=tdy;}n->x0+=tdx;n->x1+=tdx;n->y0+=tdy;n->y1+=tdy;}}
+ if(s->tmf)tf_add(s,c0,x0,top,tw,Y-top);   /* 2D matrix transform: the element's Cmds become a group painted through an offscreen buffer */
  cx=ocx;cw=ocw;ca=oca;curop=oop;cursk=osk_;{int q;for(q=0;q<nsk;q++)if(sks[q].par==n)sks[q].maxy=Y-bb;}curz=oz_;curz2=oz2_;curctx=octx_;
  lx=cx;LH=LA=LD=0;sp=0;lf=nc;ng=0;}

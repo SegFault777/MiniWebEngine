@@ -24,7 +24,7 @@ static const char HOME[]=
 "positioning, gradients, rounded corners, shadows, forms (display only), external stylesheets, a JavaScript subset, images (PNG, JPEG, GIF, BMP), "
 "Latin, Greek, Cyrillic, Chinese and Korean text in Noto Sans, HTTPS-first with a connection panel (TLS 1.3 and 1.2, "
 "verified certificates; no way to bypass an error).</p>"
-"<h2>Not yet</h2><p class=k>Web fonts, progressive JPEG, WebP/SVG, animated GIFs (first frame only), legacy text encodings, Traditional-only Chinese characters, and interactive forms. "
+"<h2>Not yet</h2><p class=k>Web fonts, AVIF, 3D transforms, legacy text encodings, Traditional-only Chinese characters, and interactive forms. "
 "Pages and their resources load in the background (several at a time); pages that need `await` on the network still pause while they wait.</p>"
 "<p><a href=\"about:blank\">about:blank</a> &middot; <a href=\"about:roots\">about:roots</a> &middot; <a href=\"about:licenses\">about:licenses</a> (copyright notices)</p></body></html>";
 static int rdfiled(const char*url,char*dst,int cap,int*olen,int page){

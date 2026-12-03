@@ -167,6 +167,7 @@ static void styleone(N*c,St*s,St*pa){
  decls(c,s,0,mi,nm,1);
  decls(c,s,0,mi,nm,2);
  decls(c,s,0,mi,nm,3);
+ transapply(c,s);animapply(c,s);   /* v0.14: transitions, then animations, overlay the cascaded values */
  for(i=0;i<4;i++)if(!s->bst[i])s->bw[i]=0;
  if((s->fl||s->pos>=2)&&s->disp==D_INLINE)s->disp=D_BLOCK;
  if(s->bs==0&&0)s->bs=0;

@@ -2,7 +2,7 @@
 /* MiniWebEngine v0.10 public API (build mwe.c with -DMWE_LIB to embed it). */
 #ifndef MWE_H
 #define MWE_H
-#define MWE_VERSION "0.13"
+#define MWE_VERSION "0.14"
 
 /* Parse html (modified in place; the buffer must stay valid while the page is
  * used) and compute styles. Returns nonzero if the document was truncated. */
@@ -28,7 +28,7 @@ int  mwe_click(int x, int y);
  * back with mwe_add_css() (the buffer must stay valid); then call mwe_layout() again. */
 const char *mwe_stylesheet(int i, int *len);
 void mwe_add_css(char *css, int len);
-/* Images (<img src>): PNG, JPEG (baseline), GIF (first frame) and BMP; data: URIs (base64) are decoded by the
+/* Images (<img src>): PNG, JPEG (baseline and progressive), GIF and WebP (animations play, see mwe_anim_tick) and BMP; data: URIs (base64) are decoded by the
  * engine itself. For other sources the host lists the pending ones after mwe_load()/mwe_layout(), fetches the
  * bytes and passes them with mwe_image_set() (decoded immediately; the bytes need not stay valid), then calls
  * mwe_layout() again. State: 0 pending, 1 decoded, 2 failed. */
@@ -36,6 +36,10 @@ int  mwe_image_count(void);
 const char *mwe_image_src(int i, int *len);
 int  mwe_image_state(int i);
 int  mwe_image_set(int i, const unsigned char *data, int len);   /* 1 = decoded */
+/* Animation (v0.14): call with a monotonic time in ms from the host tick. Animated GIF/WebP images switch to the frame for that time; CSS
+ * animations/transitions (mwe_anim.inc) get their clock. Returns a bit set: 1 = a GIF/WebP frame changed on a box that intersects the document
+ * rows [vy0,vy1) (repaint is enough); 2 = a CSS animation/transition is running: call mwe_layout() again, then repaint. */
+int  mwe_anim_tick(long long now_ms, int vy0, int vy1);
 void mwe_image_fail(int i);
 /* Network access for JavaScript fetch() / XMLHttpRequest. The host performs the request synchronously: it fills out[]
  * (at most cap bytes) with the response body and returns its length, sets *status and writes the response headers

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* MiniWebEngine: text selection (new in v0.13).
- * Page text: drag to select, double-click = word, triple-click = line, Shift+arrows extend, Ctrl+A selects everything. The
+ * Page text: drag to select, double-click = word, triple-click = line, Shift+arrows extend, Ctrl+Left/Right move by word (v0.14), Ctrl+A selects everything. The
  * selection is a pair of positions (text run number `ord`, byte offset in that run); it is drawn as a highlight behind the glyphs and
  * mwe_sel_text() returns the selected text as UTF-8 (line breaks where the text wraps onto a new line or a new block).
  * Form fields (<input>, <textarea>) have their own selection (anchor + caret, see mwe_forms.h): drag, Shift+arrows, Ctrl+A,
@@ -150,13 +150,38 @@ static int sel_step(int *ord, int *idx, int dir) {   /* one character left (-1) 
     { int o = *ord - 1; Cmd *d = 0; while (o >= 1 && !(d = sel_run(o))) o--; if (!d) return 0; *ord = o; *idx = d->n; }
     return 1;
 }
+/* class of the character next to a position (dir +1 after it, -1 before it); a run boundary counts as white space (runs are words) */
+static int sel_wc(int cp) { return cp == '-' ? 2 : sel_class(cp); }   /* sel_class counts '-' as a word character (CSS identifiers); moving by word does not */
+static int sel_pk(int ord, int idx, int dir) {
+    Cmd *c = sel_run(ord);
+    int p, q;
+    if (!c) return 0;
+    if (dir > 0) { if (idx >= c->n) return 0; q = idx; return sel_wc(u8d(c->t, c->n, &q)); }
+    if (idx <= 0) return 0;
+    p = idx - 1; while (p > 0 && ((unsigned char)c->t[p] & 0xC0) == 0x80) p--;
+    q = p; return sel_wc(u8d(c->t, c->n, &q));
+}
+/* Ctrl+Right: to the start of the next word (end of the current one, then past white space); Ctrl+Left: to the start of the current/previous word */
+static int sel_wordstep(int *ord, int *idx, int dir) {
+    int o = *ord, i = *idx, c;
+    if (dir > 0) {
+        if ((c = sel_pk(o, i, 1)) != 0) while (sel_pk(o, i, 1) == c && sel_step(&o, &i, 1)) ;
+        while (sel_pk(o, i, 1) == 0 && sel_step(&o, &i, 1)) ;
+    } else {
+        while (sel_pk(o, i, -1) == 0 && sel_step(&o, &i, -1)) ;
+        if ((c = sel_pk(o, i, -1)) != 0) while (sel_pk(o, i, -1) == c && sel_step(&o, &i, -1)) ;
+    }
+    if (o == *ord && i == *idx) return 0;
+    *ord = o; *idx = i; return 1;
+}
 static int sel_xpos(int ord, int idx) { Cmd *c = sel_run(ord); return c ? c->x + wid(c->t, idx > c->n ? c->n : idx, c->fs, c->tf, c->ls) : 0; }
 /* mods: 1 shift, 2 ctrl. Returns 1 if the selection changed. */
 int mwe_sel_key(const char *key, int mods) {
     int o, i, shift = mods & 1, moved = 0;
     if (self_o < 0) return 0;
     o = self_o; i = self_i;
-    if (!strcmp_k(key, "ArrowLeft")) { if (!shift && sel_active()) { if (sel_cmp(sela_o, sela_i, self_o, self_i) < 0) { o = sela_o; i = sela_i; } moved = 1; } else moved = sel_step(&o, &i, -1); }
+    if (mods & 2 && (!strcmp_k(key, "ArrowLeft") || !strcmp_k(key, "ArrowRight"))) moved = sel_wordstep(&o, &i, key[5] == 'L' ? -1 : 1);
+    else if (!strcmp_k(key, "ArrowLeft")) { if (!shift && sel_active()) { if (sel_cmp(sela_o, sela_i, self_o, self_i) < 0) { o = sela_o; i = sela_i; } moved = 1; } else moved = sel_step(&o, &i, -1); }
     else if (!strcmp_k(key, "ArrowRight")) { if (!shift && sel_active()) { if (sel_cmp(sela_o, sela_i, self_o, self_i) > 0) { o = sela_o; i = sela_i; } moved = 1; } else moved = sel_step(&o, &i, 1); }
     else if (!strcmp_k(key, "Home") || !strcmp_k(key, "End")) { int so, si, eo, ei; sel_line(o, &so, &si, &eo, &ei); if (key[0] == 'H') { o = so; i = si; } else { o = eo; i = ei; } moved = 1; }
     else if (!strcmp_k(key, "ArrowUp") || !strcmp_k(key, "ArrowDown")) {

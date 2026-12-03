@@ -173,6 +173,8 @@ static void sel_scroll_to_focus(void){
 void mb_key_ex(int k,int mods){
  int shift=mods&MBMOD_SHIFT,ctrl=mods&MBMOD_CTRL,fk=ready?mwe_focus_kind():0;
  const char*kn=0;
+ if(k==MBK_LEFT)kn="ArrowLeft";else if(k==MBK_RIGHT)kn="ArrowRight";else if(k==MBK_UP)kn="ArrowUp";else if(k==MBK_DOWN)kn="ArrowDown";
+ else if(k==MBK_HOME)kn="Home";else if(k==MBK_END)kn="End";
  if(ctrl){
   switch(lw(k)){
   case 'a':
@@ -195,12 +197,11 @@ void mb_key_ex(int k,int mods){
    return;}
   case 'l':mb_key(MBK_FOCUS_URL);return;
   default:break;}
-  if(k<32||k>=128)mb_key(k);   /* Ctrl+Home etc. */
-  return;}
- if(k==MBK_LEFT)kn="ArrowLeft";else if(k==MBK_RIGHT)kn="ArrowRight";else if(k==MBK_UP)kn="ArrowUp";else if(k==MBK_DOWN)kn="ArrowDown";
- else if(k==MBK_HOME)kn="Home";else if(k==MBK_END)kn="End";
- if(shift&&kn&&!uf){
-  if(fk==1||fk==2){if(mwe_input_key_ex(kn,MBMOD_SHIFT)&1)relayout();return;}
+  if(kn&&!uf&&(shift||fk==1||fk==2)&&(k==MBK_LEFT||k==MBK_RIGHT)){}   /* Ctrl(+Shift)+Left/Right: word moves, handled below (v0.14) */
+  else{if(k<32||k>=128)mb_key(k);   /* Ctrl+Home etc. */
+   return;}}
+ if((shift||(ctrl&&(fk==1||fk==2)&&(k==MBK_LEFT||k==MBK_RIGHT)))&&kn&&!uf){
+  if(fk==1||fk==2){if(mwe_input_key_ex(kn,mods&(MBMOD_SHIFT|MBMOD_CTRL))&1)relayout();return;}
   if(ready){
    if(!mwe_sel_has_caret())mwe_sel_begin(0,sy,1);   /* no caret yet: start at the top of the view */
    if(mwe_sel_key(kn,mods))sel_scroll_to_focus();}

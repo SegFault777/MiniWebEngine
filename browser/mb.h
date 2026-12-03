@@ -2,7 +2,7 @@
 /* MiniBrowser core <-> platform interface. The core is portable C with no OS calls. */
 #ifndef MB_H
 #define MB_H
-#define MB_VERSION "0.13"
+#define MB_VERSION "0.14"
 
 /* ---- implemented by the platform layer (mb_win32.c, mb_shot.c) ---- */
 /* Non-blocking TCP sockets (v0.10). Nothing in the core ever waits on the network; the platform layer must

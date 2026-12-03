@@ -4,13 +4,16 @@
  * Not a standalone translation unit: mwe.c includes the modules in dependency order (unity build). */
 /* ---- style defaults, custom properties, var() ---- */
 static void parse_transform(St*s,S v);
+static void parse_origin(St*s,S*t,int n);
+static int animprop(St*s,S k,S v);   /* mwe_anim.inc */
+static int nump(const char*p,int n,float*o);   /* mwe_anim.inc */
 static St*cpa; /* parent style while a declaration block is applied (for "inherit") */
 static void defst(St*s,St*pa){
  int i;char*b=(char*)s;
  for(i=0;i<(int)sizeof(St);i++)b[i]=0;
  s->disp=D_INLINE;s->bg=-1;s->op=255;s->fshr=1000;s->as=-1;
  s->w=s->h=s->mnw=s->mxw=s->mnh=s->mxh=s->top=s->rt=s->bot=s->lf=s->fb=mk(0,0,1);
- s->shc=-1;
+ s->tox=s->toy=(Len){0,50,0};s->shc=-1;s->aiter=1000;s->aez[0]=.25f;s->aez[1]=.1f;s->aez[2]=.25f;s->aez[3]=1;
  for(i=0;i<4;i++){s->bw[i]=3;s->bc[i]=-3;}
  for(i=0;i<12;i++)s->gtk[i]=2;
  if(pa){s->col=pa->col;s->fs=pa->fs;s->bold=pa->bold;s->it=pa->it;s->ul=pa->ul;s->al=pa->al;s->tt=pa->tt;s->ws=pa->ws;s->wb=pa->wb;s->ti=pa->ti;s->tov=pa->tov;s->tsx=pa->tsx;s->tsy=pa->tsy;s->tsc=pa->tsc;s->ls=pa->ls;s->lh=pa->lh;s->lst=pa->lst;s->vis=pa->vis;s->bsp=pa->bsp;s->bcol=pa->bcol;}
@@ -241,6 +244,7 @@ static void prop(St*s,S k,S v){
  static const char*rn[]={"border-top-left-radius","border-top-right-radius","border-bottom-right-radius","border-bottom-left-radius"};
  S t[8];int n=tk(v,t,8),i,j,c,x,ok;Len l;
  if(!n)return;
+ if(animprop(s,k,v))return;
  for(i=0;PAL[i].a;i++)if(kw(k,PAL[i].a)){k=(S){(char*)PAL[i].b,sl(PAL[i].b)};break;}
  if(kw(k,"place-items")||kw(k,"place-content")||kw(k,"place-self")){   /* shorthand: align value, then justify value (default: same) */
   const char*a_=kw(k,"place-items")?"align-items":kw(k,"place-content")?"align-content":"align-self",*j_=kw(k,"place-items")?"justify-items":kw(k,"place-content")?"justify-content":"justify-self";
@@ -337,7 +341,8 @@ static void prop(St*s,S k,S v){
   else s->disp=D_BLOCK;}
  else if(kw(k,"visibility"))s->vis=kw(t[0],"hidden")||kw(t[0],"collapse");
  else if(kw(k,"z-index")){if(kw(t[0],"auto"))s->zset=0;else{l=lenv(t[0],16);if(l.k==3){x=l.px/1000;s->zi=x>2000?2000:x<-2000?-2000:x;s->zset=1;}}}
- else if(kw(k,"transform")){s->tx=s->ty=(Len){0,0,0};if(!kw(v,"none"))parse_transform(s,v);}
+ else if(kw(k,"transform")){s->tx=s->ty=(Len){0,0,0};s->tmf=0;if(!kw(v,"none"))parse_transform(s,v);}
+ else if(kw(k,"transform-origin")){parse_origin(s,t,n);}
  else if(kw(k,"opacity")){l=lenv(t[0],16);x=l.k==3?l.px*255/1000:l.k==0&&l.pc?l.pc*255/100:-1;if(x>=0)s->op=x>255?255:x;}
  else if(kw(k,"overflow")||kw(k,"overflow-x")||kw(k,"overflow-y"))s->ov=(kw(t[0],"hidden")||kw(t[0],"clip")||kw(t[0],"scroll"))?1:kw(t[0],"auto")?2:0;
  else if(kw(k,"position")){s->stk=kw(t[0],"sticky");s->pos=kw(t[0],"relative")||kw(t[0],"sticky")?1:kw(t[0],"absolute")?2:kw(t[0],"fixed")?3:0;}
@@ -506,22 +511,78 @@ static void prop(St*s,S k,S v){
   else if(kw(k,"grid-column")||kw(k,"grid-column-end")||kw(k,"grid-column-start")||kw(k,"grid-row")||kw(k,"grid-row-end")||kw(k,"grid-row-start")){
    gline(v,k,s);}}}
 /* transform: only translate(), translateX() and translateY() (px, em, %) are applied, summed; scale/rotate/skew/matrix are ignored */
+/* ---- 2D transforms (v0.14) ---- */
+static float tm_sin(float x){   /* no libc: range reduction + Taylor series (error < 3e-6) */
+ const float PI=3.14159265f;
+ if(!(x>-1e6f&&x<1e6f))return 0;   /* huge or NaN angles: no endless reduction loop */
+ while(x>PI)x-=2*PI;
+ while(x<-PI)x+=2*PI;
+ if(x>PI/2)x=PI-x;else if(x<-PI/2)x=-PI-x;
+ {float x2=x*x;return x*(1-x2/6*(1-x2/20*(1-x2/42*(1-x2/72*(1-x2/110)))));}}
+static float tm_cos(float x){return tm_sin(x+1.5707963f);}
+static int tm_angle(S a,float*r){   /* deg, rad, grad, turn (a bare 0 is fine) -> radians */
+ float v;int k=nump(a.p,a.n,&v);S u;
+ if(!k)return 0;
+ u=(S){a.p+k,a.n-k};
+ if(!u.n){if(v!=0)return 0;*r=0;return 1;}
+ if(seq(u,"deg"))*r=v*0.01745329252f;else if(seq(u,"rad"))*r=v;else if(seq(u,"grad"))*r=v*0.01570796327f;else if(seq(u,"turn"))*r=v*6.28318531f;else return 0;
+ return 1;}
+static void tm_mul(float*m,float a,float b,float c,float d,float e,float f){   /* m = m * op */
+ float na=m[0]*a+m[2]*b,nb=m[1]*a+m[3]*b,nc_=m[0]*c+m[2]*d,nd=m[1]*c+m[3]*d,ne=m[0]*e+m[2]*f+m[4],nf_=m[1]*e+m[3]*f+m[5];
+ m[0]=na;m[1]=nb;m[2]=nc_;m[3]=nd;m[4]=ne;m[5]=nf_;}
 static void parse_transform(St*s,S v){
- int q=0,i;
+ int q=0,i,mat=0,pcx=0,pcy=0;float M[6]={1,0,0,1,0,0};
  while(q<v.n){
-  int ax=-1;
-  if(has_s(v,q,"translatex("))ax=0;else if(has_s(v,q,"translatey("))ax=1;else if(has_s(v,q,"translate("))ax=2;
-  if(ax<0){q++;continue;}
-  while(q<v.n&&v.p[q]!='(')q++;
-  q++;
-  {int a=q,k=0;S arg[2];
-   while(q<v.n&&v.p[q]!=')'){if(v.p[q]==','&&k==0){arg[0]=trim((S){v.p+a,q-a});k=1;a=q+1;}q++;}
-   arg[k]=trim((S){v.p+a,q-a});
-   for(i=0;i<=k;i++){
-    Len l=lenv(arg[i],16);
+  char nm[16];int nl=0,d=0,a,e;S arg[6],all;int na;
+  while(q<v.n&&(isws(v.p[q])||v.p[q]==','))q++;
+  while(q<v.n&&v.p[q]!='('&&!isws(v.p[q])){if(nl<15)nm[nl++]=(char)lc(v.p[q]);q++;}
+  nm[nl]=0;
+  while(q<v.n&&isws(v.p[q]))q++;
+  if(q>=v.n||v.p[q]!='(')continue;
+  q++;a=q;
+  for(e=q;e<v.n;e++){if(v.p[e]=='(')d++;else if(v.p[e]==')'){if(!d)break;d--;}}
+  all=(S){v.p+a,e-a};q=e<v.n?e+1:e;
+  na=splitc(all,arg,6);
+  for(i=0;i<na;i++)arg[i]=trim(arg[i]);
+  {
+   float ang,x,y;Len l;
+   if(!seq((S){nm,nl},"translate")&&!seq((S){nm,nl},"translatex")&&!seq((S){nm,nl},"translatey")){
+    if(seq((S){nm,nl},"matrix")&&na==6){float m6[6];int ok=1;for(i=0;i<6;i++)if(nump(arg[i].p,arg[i].n,&m6[i])!=arg[i].n)ok=0;if(ok){tm_mul(M,m6[0],m6[1],m6[2],m6[3],m6[4],m6[5]);mat=1;}}
+    else if((seq((S){nm,nl},"rotate")||seq((S){nm,nl},"rotatez"))&&na==1&&tm_angle(arg[0],&ang)){float c=tm_cos(ang),sn=tm_sin(ang);tm_mul(M,c,sn,-sn,c,0,0);mat=1;}
+    else if(seq((S){nm,nl},"scale")&&na>=1&&nump(arg[0].p,arg[0].n,&x)==arg[0].n){y=x;if(na>1&&nump(arg[1].p,arg[1].n,&y)!=arg[1].n)y=x;tm_mul(M,x,0,0,y,0,0);mat=1;}
+    else if(seq((S){nm,nl},"scalex")&&na==1&&nump(arg[0].p,arg[0].n,&x)==arg[0].n){tm_mul(M,x,0,0,1,0,0);mat=1;}
+    else if(seq((S){nm,nl},"scaley")&&na==1&&nump(arg[0].p,arg[0].n,&y)==arg[0].n){tm_mul(M,1,0,0,y,0,0);mat=1;}
+    else if(seq((S){nm,nl},"skewx")&&na==1&&tm_angle(arg[0],&ang)){float cs=tm_cos(ang);tm_mul(M,1,0,cs?tm_sin(ang)/cs:0,1,0,0);mat=1;}
+    else if(seq((S){nm,nl},"skewy")&&na==1&&tm_angle(arg[0],&ang)){float cs=tm_cos(ang);tm_mul(M,1,cs?tm_sin(ang)/cs:0,0,1,0,0);mat=1;}
+    else if(seq((S){nm,nl},"skew")&&na>=1&&tm_angle(arg[0],&ang)){float cx=tm_cos(ang),ty=0,ay;if(na>1&&tm_angle(arg[1],&ay)){float cy=tm_cos(ay);ty=cy?tm_sin(ay)/cy:0;}tm_mul(M,1,ty,cx?tm_sin(ang)/cx:0,1,0,0);mat=1;}
+    continue;}
+   /* translate: lengths add up in tx/ty (the old path); the matrix keeps the px part, percentages are applied to the final translation */
+   for(i=0;i<na;i++){
+    int axis=seq((S){nm,nl},"translatex")?0:seq((S){nm,nl},"translatey")?1:i;
+    l=lenv(arg[i],16);
     if(l.k!=0)continue;
-    if(ax==0||(ax==2&&i==0)){s->tx.px+=l.px;s->tx.pc+=l.pc;}
-    else{s->ty.px+=l.px;s->ty.pc+=l.pc;}}}}}
+    if(axis==0){s->tx.px+=l.px;s->tx.pc+=l.pc;pcx+=l.pc;}else{s->ty.px+=l.px;s->ty.pc+=l.pc;pcy+=l.pc;}
+    tm_mul(M,1,0,0,1,axis==0?(float)l.px:0,axis==0?0:(float)l.px);}}}
+ if(mat){
+  int k;
+  for(k=0;k<6;k++)s->tm[k]=M[k];
+  s->tmf=1;s->tpcx=pcx;s->tpcy=pcy;
+  s->tx=s->ty=(Len){0,0,0};}}   /* the translate-only path would move it a second time */
+static int origin_len(S t,int vert,Len*o){
+ if(seq(t,"left")||seq(t,"top")){*o=(Len){0,0,0};return 1;}
+ if(seq(t,"right")||seq(t,"bottom")){*o=(Len){0,100,0};return 1;}
+ if(seq(t,"center")){*o=(Len){0,50,0};return 1;}
+ {Len l=lenv(t,16);(void)vert;if(l.k==0){*o=l;return 1;}}
+ return 0;}
+static void parse_origin(St*s,S*t,int n){
+ Len a,b;int sw=0;
+ if(n<1)return;
+ if(n==1){
+  if(seq(t[0],"top")||seq(t[0],"bottom")){s->tox=(Len){0,50,0};s->toy=(Len){0,seq(t[0],"top")?0:100,0};s->toset=1;return;}
+  if(origin_len(t[0],0,&a)){s->tox=a;s->toy=(Len){0,50,0};s->toset=1;}
+  return;}
+ if(seq(t[0],"top")||seq(t[0],"bottom")||seq(t[1],"left")||seq(t[1],"right"))sw=1;
+ if(origin_len(t[sw?1:0],0,&a)&&origin_len(t[sw?0:1],1,&b)){s->tox=a;s->toy=b;s->toset=1;}}
 static void decl(St*s,S d,int pass){
  int i=0,a,b,pd,e,imp,j;S k,v;
  while(i<d.n){

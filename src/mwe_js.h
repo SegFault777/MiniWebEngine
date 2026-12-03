@@ -1,5 +1,5 @@
 /* ===================================================================================
- * MiniWebEngine JavaScript subset (v0.13)
+ * MiniWebEngine JavaScript subset (v0.14)
  * Tree-walking interpreter, mark/sweep heap (collected between events), DOM bindings.
  * No libc, no malloc, no libm. Strings are UTF-8; length/index/slice count code points.
  * ================================================================================== */
@@ -338,7 +338,7 @@ static JPr*jlookup(JOb*env,JStr*name){JOb*e;JPr*p;for(e=env;e;e=e->proto){p=jfin
 #define JMAXTMR 128
 #define JMAXWRAP 8192
 typedef struct{N*nd;JStr*type;JV fn;int cap;}JLst;
-typedef struct{JV fn;int id,iv,live;j64 due;JV a[3];int na;}JTm;
+typedef struct{JV fn;int id,iv,live,raf;j64 due;JV a[3];int na;}JTm;   /* raf: requestAnimationFrame callback (gets the frame time as its argument) */
 static JLst jlst[JMAXLST];static int jnlst;
 static JTm jtm[JMAXTMR];static int jnt,jtmid=1;
 static JOb*jwrap[JMAXWRAP];static int jnw;
@@ -390,7 +390,7 @@ __attribute__((noinline))
 #endif
 static void jscanrange(char*lo,char*hi){
  char**p;
- for(p=(char**)((unsigned long)lo&~7UL);(char*)p<hi;p++){
+ for(p=(char**)((unsigned long long)lo&~7ULL);(char*)p<hi;p++){
   JHd*h=jfindblk(*p);
   if(h&&!h->mk){h->mk=1;if(h->ty!=BT_STR){if(jsp<JSTK)jstk[jsp++]=h;else jmo=1;}}}}
 static void jco_scan_others(void);static int jco_cur_hi(char**hi);
@@ -3727,13 +3727,13 @@ static JV jaddtimer(JV*args,int argc,int interval){
  for(i=0;i<jnt;i++)if(!jtm[i].live){slot=i;break;}
  if(slot<0){if(jnt>=JMAXTMR)return jthrowerr(jErrR,"too many timers");slot=jnt++;}
  jtm[slot].fn=fn;jtm[slot].id=jtmid++;jtm[slot].iv=interval?(d<4?4:(int)d):0;jtm[slot].live=1;jtm[slot].due=jnowmono+(j64)d;
- jtm[slot].na=0;
+ jtm[slot].na=0;jtm[slot].raf=0;
  for(i=2;i<argc&&jtm[slot].na<3;i++)jtm[slot].a[jtm[slot].na++]=args[i];
  return jnum(jtm[slot].id);}
 JNAT(jw_setTimeout){(void)th;return jaddtimer(args,argc,0);}
 JNAT(jw_setInterval){(void)th;return jaddtimer(args,argc,1);}
 JNAT(jw_clearTimeout){int i,id=(int)jtonum(JARG(0));(void)th;for(i=0;i<jnt;i++)if(jtm[i].live&&jtm[i].id==id)jtm[i].live=0;return jundef();}
-JNAT(jw_raf){JV a[2];(void)th;a[0]=JARG(0);a[1]=jnum(16);return jaddtimer(a,2,0);}
+JNAT(jw_raf){JV a[2],r;int i;(void)th;a[0]=JARG(0);a[1]=jnum(16);r=jaddtimer(a,2,0);if(r.t==JT_N){int id=(int)r.u.d;for(i=0;i<jnt;i++)if(jtm[i].live&&jtm[i].id==id)jtm[i].raf=1;}return r;}
 static int jruntimers(j64 now){
  int guard=0,ran=0;
  for(;guard<200;guard++){
@@ -3743,6 +3743,7 @@ static int jruntimers(j64 now){
   t=jtm[best];
   if(t.iv){jtm[best].due=(t.due+t.iv>now?t.due+t.iv:now+t.iv);}else jtm[best].live=0;
   {JV av[3];int k;for(k=0;k<3;k++)av[k]=t.a[k];
+   if(t.raf){av[0]=jnum((double)now);t.na=1;}   /* DOMHighResTimeStamp, same clock as performance.now() */
    if(t.fn.t==JT_O&&jtm[best].iv==0&&0){}
    jsteps=0;jdepth=0;
    jcall(t.fn,jobj(jGlob),av,t.na);
@@ -3964,7 +3965,7 @@ static void jinit(void){
 #if defined(__GNUC__)
 #define JAPI if(!jlevel){jstackbase=(char*)__builtin_frame_address(0)+256;jgcok=1;}
 #else
-#define JAPI volatile char jmk_[1];if(!jlevel){jstackbase=(char*)(unsigned long)((unsigned long)jmk_+512);jgcok=1;}
+#define JAPI volatile char jmk_[1];if(!jlevel){jstackbase=(char*)(unsigned long long)((unsigned long long)jmk_+512);jgcok=1;}
 #endif
 static int jscript_ok(N*e){
  S t=getattr(e,"type");int i,j;
@@ -4067,7 +4068,7 @@ static N*jhit(int x,int y){
  for(i=nc-1;i>=0;i--){
   Cmd*c=&cm[i];
   if(!c->on)continue;
-  if(x>=c->x&&x<c->x+c->w&&y>=c->y&&y<c->y+c->h){
+  if(cmd_hit(c,x,y)){
    N*n=c->on;while(n&&(n->gen||!n->tag.n)&&n->par)n=n->par;
    return n;}}
  return 0;}

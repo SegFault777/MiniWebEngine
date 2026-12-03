@@ -312,6 +312,7 @@ int mb_tick(void){ /* called by the platform every ~16 ms; 1 = redraw needed */
  if(ready){
   if(res_settle())rdirty_=1;
   if(mwe_js_active()&&mwe_js_tick(now)){rdirty_=1;}
+  {int an=mwe_anim_tick(now,sy,sy+Ht);if(an&1)r=1;if(an&2)rdirty_=1;}   /* GIF/WebP frame: repaint; CSS animation/transition: lay out again */
   pump();
   if(sy!=scansy){scansy=sy;img_scan();}
   if(rdirty_&&now-lastrl>=30){rdirty_=0;lastrl=now;relayout();settitle();img_scan();r=1;}}

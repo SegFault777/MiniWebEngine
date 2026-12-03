@@ -70,6 +70,10 @@ jobs:
       - name: JavaScript regression tests
         run: sh tests/js/run.sh
 
+      - name: Coroutine switch on this CPU (x86-64, AArch64 / Apple silicon; forced, no silent fallback)
+        if: runner.os != 'Windows'
+        run: sh tests/coro_arch.sh
+
       - name: JavaScript prelude header is up to date
         run: |
           python3 tools/gen_prelude.py
