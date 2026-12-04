@@ -67,12 +67,12 @@ jobs:
       - name: No libc/POSIX name clashes (macOS SDK declares fls, ffs, ...)
         run: cc -std=gnu11 -fsyntax-only -Wall -Wextra tests/clash.c
 
-      - name: JavaScript regression tests
-        run: sh tests/js/run.sh
+      - name: "JavaScript regression tests (coroutines forced: no silent fallback)"
+        run: CC="cc -DMWE_REQUIRE_COROUTINES" sh tools/ci_run.sh sh tests/js/run.sh
 
-      - name: Coroutine switch on this CPU (x86-64, AArch64 / Apple silicon; forced, no silent fallback)
+      - name: "Coroutine switch on this CPU (x86-64 and the Windows switch on Linux, AArch64 under qemu where available)"
         if: runner.os != 'Windows'
-        run: sh tests/coro_arch.sh
+        run: sh tools/ci_run.sh sh tests/coro_arch.sh
 
       - name: JavaScript prelude header is up to date
         run: |
@@ -85,10 +85,17 @@ jobs:
       - name: Strict build without the legacy root tier compiles
         run: cc -std=gnu11 -fsyntax-only -Wall -Wextra -DMWE_LIB -DMB_NO_LEGACY_ROOTS browser/mb_tls.c
 
+      - name: "Python environment with Pillow (a virtual environment: macOS Python refuses system-wide pip installs)"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then VB="$RUNNER_TEMP/venv/Scripts"; else VB="$RUNNER_TEMP/venv/bin"; fi
+          echo "$VB" >> "$GITHUB_PATH"
+          "$VB/python" -m pip install --quiet pillow
+          "$VB/python" -c "import PIL; print('Pillow', PIL.__version__)"
+
       - name: Image decoders match Pillow
         run: |
-          python3 -m pip install --quiet pillow
-          python3 tests/img/run.py
+          sh tools/ci_run.sh python3 tests/img/run.py
 
       - name: Build and test headless MiniBrowser
         run: |
@@ -100,16 +107,15 @@ jobs:
           ./mb_shot "$PWD/browser/tests/pages/js_demo.html" js.bmp 800 520 --wait 300 --click 70 190 --click 70 190 --wait 100
           test -s home.bmp && test -s page.bmp && test -s ext.bmp && test -s js.bmp
 
-      - name: Asynchronous network tests (slow / hanging / redirecting local server)
+      - name: Asynchronous network tests (slow / hanging / redirecting local server; the POSIX headless host, not run on Windows)
+        if: runner.os != 'Windows'
         run: |
-          python3 -m pip install --quiet pillow
-          bash tests/net/run.sh
+          sh tools/ci_run.sh bash tests/net/run.sh
 
       - name: Layout tests (z-index, transform, sticky, svg) and the no-libc guarantee
         run: |
-          python3 -m pip install --quiet pillow
-          sh tests/layout/run.sh
-          sh tests/nolibc.sh
+          sh tools/ci_run.sh sh tests/layout/run.sh
+          sh tools/ci_run.sh sh tests/nolibc.sh
 
       - name: Report binary sizes
         run: |

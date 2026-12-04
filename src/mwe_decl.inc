@@ -298,12 +298,12 @@ static void prop(St*s,S k,S v){
  else if(kw(k,"aspect-ratio")){
   float a_=0,b_=1,*cur=&a_,dv=0;int q;S v=t[0];
   if(!kw(v,"auto")){
-   if(kw(t[1],"/")){b_=0;dv=0;}
+   if(n>1&&kw(t[1],"/")){b_=0;dv=0;}
    for(q=0;q<v.n;q++){
     if(v.p[q]=='/'){cur=&b_;b_=0;dv=0;continue;}
     if(v.p[q]=='.'){dv=1;continue;}
     if(v.p[q]>='0'&&v.p[q]<='9'){if(dv>0){dv*=0.1f;*cur+=(float)(v.p[q]-'0')*dv;}else *cur=*cur*10+(float)(v.p[q]-'0');}}
-   if(kw(t[1],"/")){S v2=t[2];dv=0;b_=0;for(q=0;q<v2.n;q++){if(v2.p[q]=='.'){dv=1;continue;}if(v2.p[q]>='0'&&v2.p[q]<='9'){if(dv>0){dv*=0.1f;b_+=(float)(v2.p[q]-'0')*dv;}else b_=b_*10+(float)(v2.p[q]-'0');}}}
+   if(n>2&&kw(t[1],"/")){S v2=t[2];dv=0;b_=0;for(q=0;q<v2.n;q++){if(v2.p[q]=='.'){dv=1;continue;}if(v2.p[q]>='0'&&v2.p[q]<='9'){if(dv>0){dv*=0.1f;b_+=(float)(v2.p[q]-'0')*dv;}else b_=b_*10+(float)(v2.p[q]-'0');}}}
    if(b_<=0)b_=1;}
   s->ar=a_>0?b_/a_:0;}
  else if(kw(k,"counter-reset")||kw(k,"counter-set")||kw(k,"counter-increment")){

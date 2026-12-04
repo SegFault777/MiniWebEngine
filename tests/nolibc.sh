@@ -10,8 +10,12 @@ set -e
 D=${TMPDIR:-/tmp}/mwe_nolibc_chk; mkdir -p "$D"; fail=0
 for o in 0 1 2 3 s; do
   for f in "mwe.c" "browser/minibrowser.c" "browser/mb_tls.c"; do
-    cc -std=gnu11 -O$o -ffreestanding -nostdlib -DMWE_LIB -c "$f" -o "$D/x.o"
-    bad=$(nm -u "$D/x.o" | grep -v -E ' (mb_|mwe_)|_GLOBAL_OFFSET_TABLE_' || true)
+    cc -std=gnu11 -O$o -ffreestanding -fno-stack-protector -nostdlib -DMWE_LIB -c "$f" -o "$D/x.o"
+    # host interface only; macOS prefixes symbols with _, Windows compilers add a stack probe (chkstk) that is compiler runtime, not libc
+    # a freestanding program may always need memcpy/memmove/memset/memcmp (ISO C); gcc on Linux happens to inline them all, so there they stay forbidden
+    allow='(^| )_?(mb_|mwe_)|_GLOBAL_OFFSET_TABLE_|(^| )_*chkstk'   # macOS nm prints bare names, others "U name"
+    [ "$(uname -s)" = Linux ] || allow="$allow|(^| )_?(memcpy|memmove|memset|memcmp)\$"
+    bad=$(nm -u "$D/x.o" | grep -v -E "$allow" || true)
     [ -z "$bad" ] || { echo "FAIL  -O$o $f needs: $bad"; fail=1; }
   done
 done

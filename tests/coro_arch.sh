@@ -5,7 +5,7 @@
 #   native            x86-64 System V (or whatever this machine is)
 #   win64-on-linux    the Windows switch (ms_abi, xmm6-15, rdi/rsi) running on Linux: everything but the TEB fields
 #   aarch64           AArch64 AAPCS64 under qemu-user (needs gcc-aarch64-linux-gnu + qemu-user; skipped if missing)
-# Not testable here: the real Windows build (-DMWE_COROUTINES_WIN64, opt-in) - it is only assembled with mingw, never run.
+# The real Windows switch (TEB fields included) cannot run in this sandbox; the Windows job of .github/workflows/Build.yml exercises it.
 fail=0
 run() { name=$1; shift; if env "$@" sh tests/js/run.sh >/tmp/coro_arch.$$ 2>&1; then echo "ok   $name"; else echo "FAIL $name"; tail -5 /tmp/coro_arch.$$; fail=1; fi; }
 case $(uname -m) in

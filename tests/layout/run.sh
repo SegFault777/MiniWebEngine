@@ -31,7 +31,7 @@ chk("matrix: transform-origin left top",px("matrix.html",300,[(130,200),(180,170
 chk("matrix: translate + rotate(180deg) keeps a symmetric box, moved",px("matrix.html",300,[(140,280),(30,260)]),[(136,0,136),(255,255,255)])
 sys.exit(0 if ok else 1)
 PY
-"$D/sticky" > "$D/sticky.got"
+"$D/sticky" | tr -d '\r' > "$D/sticky.got"   # Windows prints CRLF
 cat > "$D/sticky.want" <<'OUT'
 doc height 1000
 scroll   0 -> red bar top at viewport y=60 (doc y=60)

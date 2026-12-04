@@ -13,7 +13,7 @@
 #define MWE_JS_ASYNC_H
 
 /* JCO_ARCH: 1 = x86-64 System V (Linux, BSD, macOS/Intel), 2 = AArch64 AAPCS64 (Linux, BSD, macOS/Apple silicon; v0.14),
- * 3 = x86-64 Windows (mingw / clang, GNU inline asm; v0.14). Anything else: no coroutines (v0.12 fallback). -DMWE_NO_COROUTINES forces the fallback,
+ * 3 = x86-64 Windows (mingw / clang, GNU inline asm; v0.14, on by default since v0.14.1). Anything else: no coroutines (v0.12 fallback). -DMWE_NO_COROUTINES forces the fallback,
  * -DMWE_REQUIRE_COROUTINES makes the build fail where they are unavailable (used by the tests, so they cannot pass through the fallback). */
 #if defined(MWE_NO_COROUTINES)
 #define JCO_ARCH 0
@@ -24,8 +24,8 @@
 #define JCO_ARCH 1
 #elif defined(__aarch64__) && !defined(_WIN32) && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__))
 #define JCO_ARCH 2
-#elif defined(__x86_64__) && defined(_WIN32) && defined(__GNUC__) && defined(MWE_COROUTINES_WIN64)
-#define JCO_ARCH 3                 /* opt-in: written but never run on Windows (no Windows machine in the test setup); see README */
+#elif defined(__x86_64__) && defined(_WIN32) && defined(__GNUC__)
+#define JCO_ARCH 3                 /* mingw / clang on Windows x64; the JavaScript suites pass on GitHub's windows-latest runner with it (v0.14.1) */
 #define JCO_WIN_TEB 1
 #else
 #define JCO_ARCH 0

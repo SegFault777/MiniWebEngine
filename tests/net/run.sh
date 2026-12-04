@@ -5,6 +5,7 @@
 set -u
 cd "$(dirname "$0")/../.."
 PORT=${PORT:-18081}; D=$(mktemp -d); pass=0; fail=0
+command -v timeout >/dev/null 2>&1 || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS has no timeout(1)
 cc -std=gnu11 -O1 -DMB_FAST_TIMEOUTS -DMWE_LIB mwe.c browser/minibrowser.c browser/mb_tls.c browser/mb_shot.c -lpthread -o "$D/mb" || exit 1
 python3 tests/net/server.py "$PORT" >/dev/null 2>&1 & SP=$!
 trap 'kill $SP 2>/dev/null; rm -rf "$D"' EXIT
